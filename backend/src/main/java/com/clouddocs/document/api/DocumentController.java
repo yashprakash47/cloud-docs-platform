@@ -35,10 +35,16 @@ public class DocumentController {
     @GetMapping
     public PageResponse<Document> list(@PathVariable UUID tenantId,
                                        @RequestParam(required = false) DocumentStatus status,
+                                       @RequestParam(required = false) String q,
                                        @RequestParam(defaultValue = "0") int page,
                                        @RequestParam(defaultValue = "20") int size,
                                        HttpServletRequest r) {
-        return service.list(authentication.requireCurrentUser(r), tenantId, status, page, size);
+        return service.list(authentication.requireCurrentUser(r), tenantId, status, q, page, size);
+    }
+
+    @GetMapping("/{id}/intelligence")
+    public DocumentIntelligence intelligence(@PathVariable UUID tenantId, @PathVariable UUID id, HttpServletRequest r) {
+        return service.getIntelligence(authentication.requireCurrentUser(r), tenantId, id);
     }
 
     @PatchMapping("/{id}")

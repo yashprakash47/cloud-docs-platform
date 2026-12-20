@@ -1,8 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   api,
+  User,
+  AuthSession,
   Tenant,
   DocumentItem,
+  DocumentIntelligence,
+  DocumentShareLink,
+  CreatedShareLink,
   ProcessingJob,
   Folder,
   Tag,
@@ -10,16 +15,22 @@ import {
   getExactMimeType,
   ALLOWED_MIME_TYPES,
   AllowedMimeType,
-  getCurrentUserEmail,
-  setCurrentUserEmail,
-  clearCurrentUserEmail,
+  getAccessToken,
+  getStoredUser,
+  setAuthSession,
+  clearAuthSession,
 } from '../services/api';
 import { LandingPage } from './LandingPage';
+import { PublicSharePage } from './PublicSharePage';
 import { Footer } from './Footer';
 import './app.css';
 
 export function App() {
-  const [userEmail, setUserEmail] = useState<string | null>(() => getCurrentUserEmail());
+  const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)\/?$/);
+  const shareTokenFromUrl = shareMatch ? decodeURIComponent(shareMatch[1]) : null;
+
+  const [currentUser, setCurrentUser] = useState<User | null>(() => (getAccessToken() ? getStoredUser() : null));
+  const userEmail = currentUser?.email ?? null;
   const [healthStatus, setHealthStatus] = useState<string>('CHECKING');
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [selectedTenant, setSelectedTenant] = useState<Tenant | null>(null);
@@ -42,8 +53,23 @@ export function App() {
   // Preview viewer modal state
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
   const [previewData, setPreviewData] = useState<{ url: string; contentType: string; textContent?: string } | null>(null);
+  const [previewIntel, setPreviewIntel] = useState<DocumentIntelligence | null>(null);
+  const [previewMode, setPreviewMode] = useState<'file' | 'extracted'>('file');
   const [isLoadingPreview, setIsLoadingPreview] = useState<boolean>(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  // Share link modal state
+  const [activeDocForShare, setActiveDocForShare] = useState<DocumentItem | null>(null);
+  const [shareLinks, setShareLinks] = useState<DocumentShareLink[]>([]);
+  const [isLoadingShares, setIsLoadingShares] = useState<boolean>(false);
+  const [shareLabel, setShareLabel] = useState<string>('');
+  const [shareExpiryHours, setShareExpiryHours] = useState<number>(24);
+  const [shareMaxDownloads, setShareMaxDownloads] = useState<string>('');
+  const [shareAllowDownload, setShareAllowDownload] = useState<boolean>(true);
+  const [isCreatingShare, setIsCreatingShare] = useState<boolean>(false);
+  const [createdShare, setCreatedShare] = useState<CreatedShareLink | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [copiedShareUrl, setCopiedShareUrl] = useState<boolean>(false);
 
   // Upload modal state
   const [isUploadOpen, setIsUploadOpen] = useState<boolean>(false);
@@ -101,33 +127,59 @@ export function App() {
   }
 
   function handleSignOut() {
-    clearCurrentUserEmail();
-    setUserEmail(null);
+    clearAuthSession();
+    setCurrentUser(null);
+    setTenants([]);
     setDocuments([]);
     setFolders([]);
     setSelectedTenant(null);
   }
 
   useEffect(() => {
+    const onUnauthorized = () => {
+      setCurrentUser(null);
+      setTenants([]);
+      setDocuments([]);
+      setFolders([]);
+      setSelectedTenant(null);
+    };
+    window.addEventListener('clouddocs:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('clouddocs:unauthorized', onUnauthorized);
+  }, []);
+
+  useEffect(() => {
     api.getHealth()
       .then(res => setHealthStatus(res.status))
       .catch(() => setHealthStatus('DOWN'));
 
-    if (userEmail) {
-      api.getTenants()
+    if (shareTokenFromUrl) return;
+
+    if (currentUser && getAccessToken()) {
+      api.getCurrentUser()
+        .then(user => {
+          setCurrentUser(user);
+          return api.getTenants();
+        })
         .then(data => {
           setTenants(data);
           if (data.length > 0) setSelectedTenant(data[0]);
         })
         .catch(err => console.error('Failed to load workspaces:', err));
     }
-  }, [userEmail]);
+  }, [currentUser?.id, shareTokenFromUrl]);
 
   useEffect(() => {
     if (!selectedTenant) return;
     loadFolders(selectedTenant.id);
-    loadDocuments(selectedTenant.id);
   }, [selectedTenant]);
+
+  useEffect(() => {
+    if (!selectedTenant) return;
+    const timer = window.setTimeout(() => {
+      loadDocuments(selectedTenant.id, searchQuery);
+    }, searchQuery ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [selectedTenant, searchQuery]);
 
   async function loadFolders(tenantId: string) {
     try {
@@ -138,10 +190,10 @@ export function App() {
     }
   }
 
-  async function loadDocuments(tenantId: string) {
+  async function loadDocuments(tenantId: string, query?: string) {
     setIsLoadingDocs(true);
     try {
-      const page = await api.getDocuments(tenantId);
+      const page = await api.getDocuments(tenantId, query);
       const docs = page.content || [];
       setDocuments(docs);
 
@@ -243,11 +295,11 @@ export function App() {
         uploadFolderId ? uploadFolderId : null
       );
 
-      setUploadStatus('Uploading file payload...');
-      await api.uploadDocumentFile(selectedTenant.id, doc.id, selectedFile);
+      setUploadStatus('Initiating presigned upload...');
+      await api.uploadDocumentFile(selectedTenant.id, doc.id, selectedFile, stage => setUploadStatus(stage));
 
       setUploadStatus('Upload complete! Refreshing catalog...');
-      await loadDocuments(selectedTenant.id);
+      await loadDocuments(selectedTenant.id, searchQuery);
 
       setTimeout(() => {
         setIsUploadOpen(false);
@@ -340,11 +392,17 @@ export function App() {
     if (!selectedTenant || !doc.currentVersionId) return;
     setPreviewDoc(doc);
     setPreviewData(null);
+    setPreviewIntel(null);
+    setPreviewMode('file');
     setIsLoadingPreview(true);
     setPreviewError(null);
     try {
-      const data = await api.viewDocumentBlob(selectedTenant.id, doc.id, doc.currentVersionId);
+      const [data, intel] = await Promise.all([
+        api.viewDocumentBlob(selectedTenant.id, doc.id, doc.currentVersionId),
+        api.getDocumentIntelligence(selectedTenant.id, doc.id).catch(() => null),
+      ]);
       setPreviewData(data);
+      setPreviewIntel(intel);
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : 'Failed to load preview');
     } finally {
@@ -358,8 +416,76 @@ export function App() {
     }
     setPreviewDoc(null);
     setPreviewData(null);
+    setPreviewIntel(null);
+    setPreviewMode('file');
     setIsLoadingPreview(false);
     setPreviewError(null);
+  }
+
+  async function openShareModal(doc: DocumentItem) {
+    if (!selectedTenant) return;
+    setActiveDocForShare(doc);
+    setCreatedShare(null);
+    setShareError(null);
+    setCopiedShareUrl(false);
+    setShareLabel('');
+    setShareExpiryHours(24);
+    setShareMaxDownloads('');
+    setShareAllowDownload(true);
+    setIsLoadingShares(true);
+    try {
+      const list = await api.getShareLinks(selectedTenant.id, doc.id);
+      setShareLinks(list);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Failed to load share links');
+    } finally {
+      setIsLoadingShares(false);
+    }
+  }
+
+  async function handleCreateShare(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedTenant || !activeDocForShare) return;
+    setIsCreatingShare(true);
+    setShareError(null);
+    setCopiedShareUrl(false);
+    try {
+      const parsedMax = shareMaxDownloads.trim() ? parseInt(shareMaxDownloads.trim(), 10) : null;
+      const created = await api.createShareLink(selectedTenant.id, activeDocForShare.id, {
+        label: shareLabel.trim() || undefined,
+        expiresInHours: shareExpiryHours,
+        allowDownload: shareAllowDownload,
+        maxDownloads: parsedMax && !Number.isNaN(parsedMax) ? parsedMax : null,
+      });
+      setCreatedShare(created);
+      setShareLinks(prev => [created.link, ...prev]);
+      setShareLabel('');
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Failed to create share link');
+    } finally {
+      setIsCreatingShare(false);
+    }
+  }
+
+  async function handleRevokeShare(shareId: string) {
+    if (!selectedTenant || !activeDocForShare) return;
+    try {
+      const updated = await api.revokeShareLink(selectedTenant.id, activeDocForShare.id, shareId);
+      setShareLinks(prev => prev.map(l => (l.id === shareId ? updated : l)));
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Failed to revoke share link');
+    }
+  }
+
+  async function copyShareUrl(sharePath: string) {
+    const fullUrl = `${window.location.origin}${sharePath}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedShareUrl(true);
+      setTimeout(() => setCopiedShareUrl(false), 2500);
+    } catch {
+      window.prompt('Copy share link:', fullUrl);
+    }
   }
 
   async function handleArchive(docId: string) {
@@ -488,37 +614,22 @@ export function App() {
     }
   }
 
-  // Filter documents by folder, status, and search query
+  // Filter documents by folder and status (full-text search is executed on the backend via q=)
   const filteredDocuments = documents.filter(doc => {
-    // Recently Deleted / Trash bin view
     if (selectedFolderId === 'TRASH') {
       if (doc.status !== 'TRASH') return false;
     } else {
-      // Exclude TRASH documents when viewing 'All Documents' or regular folders
       if (doc.status === 'TRASH') return false;
 
-      // Folder filter
       if (selectedFolderId === 'UNFILED') {
         if (doc.folderId) return false;
       } else if (selectedFolderId !== 'ALL') {
         if (doc.folderId !== selectedFolderId) return false;
       }
 
-      // Status tab filter
       if (statusFilter !== 'ALL') {
         if (doc.status !== statusFilter) return false;
       }
-    }
-
-    // Search query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      const nameMatch = doc.name.toLowerCase().includes(q);
-      const descMatch = (doc.description || '').toLowerCase().includes(q);
-      const folderObj = folders.find(f => f.id === doc.folderId);
-      const folderMatch = folderObj ? folderObj.name.toLowerCase().includes(q) : false;
-      const tagsMatch = (docTags[doc.id] || []).some(t => t.name.toLowerCase().includes(q));
-      if (!nameMatch && !descMatch && !folderMatch && !tagsMatch) return false;
     }
 
     return true;
@@ -554,15 +665,25 @@ export function App() {
     );
   }
 
-  if (!userEmail) {
+  if (shareTokenFromUrl) {
+    return (
+      <PublicSharePage
+        token={shareTokenFromUrl}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
+  if (!currentUser || !getAccessToken()) {
     return (
       <LandingPage
         healthStatus={healthStatus}
         theme={theme}
         onToggleTheme={toggleTheme}
-        onLogin={(email: string) => {
-          setCurrentUserEmail(email);
-          setUserEmail(email);
+        onAuthenticated={(session: AuthSession) => {
+          setAuthSession(session);
+          setCurrentUser(session.user);
         }}
       />
     );
@@ -770,9 +891,9 @@ export function App() {
         {/* User Card at bottom of sidebar */}
         <div className="sidebar-bottom">
           <div className="user-profile-badge">
-            <div className="user-avatar-circle">{userEmail ? userEmail.charAt(0).toUpperCase() : 'U'}</div>
+            <div className="user-avatar-circle">{(currentUser?.displayName || userEmail || 'U').charAt(0).toUpperCase()}</div>
             <div className="user-info-text">
-              <span className="user-name">{userEmail?.split('@')[0] || 'User'}</span>
+              <span className="user-name">{currentUser?.displayName || userEmail?.split('@')[0] || 'User'}</span>
               <span className="user-email-text" title={userEmail || ''}>{userEmail || ''}</span>
             </div>
             <button
@@ -804,7 +925,7 @@ export function App() {
               </svg>
               <input
                 type="text"
-                placeholder="Search documents by name, tag, or description..."
+                placeholder="Full-text search across names, tags, descriptions, and PDF/TXT content..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="search-input"
@@ -1198,6 +1319,24 @@ export function App() {
                                         <line x1="12" y1="15" x2="12" y2="3"></line>
                                       </svg>
                                       <span>Download</span>
+                                    </button>
+                                  )}
+
+                                  {doc.currentVersionId && doc.status === 'ACTIVE' && (
+                                    <button
+                                      type="button"
+                                      className="action-pill-btn share-btn"
+                                      onClick={() => openShareModal(doc)}
+                                      title="Create expiring external share link"
+                                    >
+                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                        <circle cx="18" cy="5" r="3"></circle>
+                                        <circle cx="6" cy="12" r="3"></circle>
+                                        <circle cx="18" cy="19" r="3"></circle>
+                                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                                      </svg>
+                                      <span>Share</span>
                                     </button>
                                   )}
 
@@ -1644,16 +1783,22 @@ export function App() {
                           <span className="pill-dot" />
                           {job.status}
                         </span>
-                        <span className="job-attempts-pill">Retries: {job.retryCount}</span>
+                        <span className="job-attempts-pill">Attempts: {job.attemptCount ?? 0}</span>
                       </div>
                       <div className="job-meta-row">
                         <span className="job-id-code">ID: {job.id}</span>
                         <span className="job-date">
-                          {new Date(job.updatedAt || job.createdAt).toLocaleTimeString()}
+                          {new Date(job.completedAt || job.startedAt || job.createdAt).toLocaleTimeString()}
                         </span>
                       </div>
-                      {job.errorMessage && (
-                        <div className="job-error-box">{job.errorMessage}</div>
+                      {job.resultSummary && (
+                        <div className="intelligence-summary-box" style={{ marginTop: 8 }}>
+                          <span className="intelligence-label">Extracted Summary</span>
+                          <p>{job.resultSummary}</p>
+                        </div>
+                      )}
+                      {job.failureReason && (
+                        <div className="job-error-box">{job.failureReason}</div>
                       )}
                       {job.status === 'FAILED' && (
                         <button
@@ -1673,6 +1818,148 @@ export function App() {
         </div>
       )}
 
+      {/* Expiring Share Link Modal */}
+      {activeDocForShare && (
+        <div className="modal-backdrop" onClick={() => setActiveDocForShare(null)}>
+          <div className="modal-card modal-wide" onClick={e => e.stopPropagation()}>
+            <div className="modal-top">
+              <h3>Share Document: {activeDocForShare.name}</h3>
+              <button className="modal-dismiss" onClick={() => setActiveDocForShare(null)}>✕</button>
+            </div>
+            <p className="modal-caption">
+              Create time-limited external share links with optional download limits and instant revocation.
+            </p>
+
+            {shareError && <div className="error-alert">{shareError}</div>}
+
+            {createdShare && (
+              <div className="share-created-banner">
+                <span className="intelligence-label">Share Link Ready</span>
+                <div className="share-copy-row">
+                  <input
+                    type="text"
+                    readOnly
+                    value={`${window.location.origin}${createdShare.sharePath}`}
+                    className="share-url-readonly"
+                  />
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => copyShareUrl(createdShare.sharePath)}
+                  >
+                    {copiedShareUrl ? 'Copied!' : 'Copy Link'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateShare} className="share-form-grid">
+              <div className="form-field">
+                <label htmlFor="share-label">Label (Optional)</label>
+                <input
+                  id="share-label"
+                  type="text"
+                  placeholder="e.g. Client Review, Board Packet"
+                  value={shareLabel}
+                  onChange={e => setShareLabel(e.target.value)}
+                  disabled={isCreatingShare}
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="share-expiry">Expires In</label>
+                <select
+                  id="share-expiry"
+                  value={shareExpiryHours}
+                  onChange={e => setShareExpiryHours(Number(e.target.value))}
+                  disabled={isCreatingShare}
+                >
+                  <option value={1}>1 Hour</option>
+                  <option value={24}>24 Hours</option>
+                  <option value={168}>7 Days</option>
+                  <option value={720}>30 Days</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label htmlFor="share-max-dl">Max Downloads (Optional)</label>
+                <input
+                  id="share-max-dl"
+                  type="number"
+                  min={1}
+                  placeholder="Unlimited"
+                  value={shareMaxDownloads}
+                  onChange={e => setShareMaxDownloads(e.target.value)}
+                  disabled={isCreatingShare}
+                />
+              </div>
+              <div className="share-checkbox-row">
+                <label className="share-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={shareAllowDownload}
+                    onChange={e => setShareAllowDownload(e.target.checked)}
+                    disabled={isCreatingShare}
+                  />
+                  <span>Allow file downloads (uncheck for inline view only)</span>
+                </label>
+                <button type="submit" className="btn-primary" disabled={isCreatingShare}>
+                  {isCreatingShare ? 'Creating...' : 'Generate Share Link'}
+                </button>
+              </div>
+            </form>
+
+            <div className="share-links-section">
+              <h4>Existing Share Links</h4>
+              {isLoadingShares ? (
+                <div className="loading-state-mini">Loading share links...</div>
+              ) : shareLinks.length === 0 ? (
+                <div className="empty-state-mini">No share links created for this document yet.</div>
+              ) : (
+                <div className="members-scroll-list">
+                  {shareLinks.map(link => {
+                    const isRevoked = Boolean(link.revokedAt);
+                    const isExpired = !isRevoked && new Date(link.expiresAt).getTime() <= Date.now();
+                    const statusLabel = isRevoked ? 'Revoked' : isExpired ? 'Expired' : 'Active';
+                    return (
+                      <div key={link.id} className="member-row-item">
+                        <div className="member-meta-block">
+                          <span className="member-email-title">
+                            {link.label || link.tokenHint}
+                          </span>
+                          <span className="member-id-subtitle">
+                            {link.tokenHint} · Downloads: {link.downloadCount}
+                            {link.maxDownloads ? `/${link.maxDownloads}` : ''} · Expires {new Date(link.expiresAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="member-role-group">
+                          <span className={`role-pill ${statusLabel === 'Active' ? 'role-admin' : 'role-viewer'}`}>
+                            {statusLabel}
+                          </span>
+                          {!isRevoked && (
+                            <button
+                              type="button"
+                              className="btn-member-remove"
+                              onClick={() => handleRevokeShare(link.id)}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="modal-button-row">
+              <button type="button" className="btn-secondary" onClick={() => setActiveDocForShare(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* In-App Document Viewer Modal */}
       {previewDoc && (
         <div className="modal-backdrop" onClick={closePreview}>
@@ -1687,10 +1974,30 @@ export function App() {
                   <h3 className="viewer-title">{previewDoc.name}</h3>
                   <span className="viewer-filename">
                     {previewData ? previewData.contentType : 'Loading preview...'}
+                    {previewIntel?.pageCount != null ? ` · ${previewIntel.pageCount} pages` : ''}
+                    {previewIntel?.wordCount != null ? ` · ${previewIntel.wordCount} words` : ''}
                   </span>
                 </div>
               </div>
               <div className="viewer-actions">
+                {previewIntel?.extractedText && (
+                  <div className="viewer-mode-tabs">
+                    <button
+                      type="button"
+                      className={`viewer-mode-tab ${previewMode === 'file' ? 'active' : ''}`}
+                      onClick={() => setPreviewMode('file')}
+                    >
+                      File Preview
+                    </button>
+                    <button
+                      type="button"
+                      className={`viewer-mode-tab ${previewMode === 'extracted' ? 'active' : ''}`}
+                      onClick={() => setPreviewMode('extracted')}
+                    >
+                      Extracted Text
+                    </button>
+                  </div>
+                )}
                 {previewDoc.currentVersionId && (
                   <button
                     type="button"
@@ -1717,6 +2024,13 @@ export function App() {
               </div>
             </div>
 
+            {previewIntel?.summary && (
+              <div className="intelligence-summary-box" style={{ margin: '10px 20px 0' }}>
+                <span className="intelligence-label">Document Intelligence Summary</span>
+                <p>{previewIntel.summary}</p>
+              </div>
+            )}
+
             <div className="viewer-content">
               {isLoadingPreview ? (
                 <div className="state-panel loading">
@@ -1733,6 +2047,12 @@ export function App() {
                   >
                     Retry
                   </button>
+                </div>
+              ) : previewMode === 'extracted' && previewIntel?.extractedText ? (
+                <div className="viewer-text-wrap">
+                  <pre className="viewer-pre">
+                    <code>{previewIntel.extractedText}</code>
+                  </pre>
                 </div>
               ) : previewData ? (
                 <>

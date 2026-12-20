@@ -48,6 +48,13 @@ public class DocumentService {
         return repo.findVersion(tenant, document, version);
     }
 
+    public DocumentVersion requireVersionByIdOrReference(UUID tenant, UUID document, UUID versionId, String storageReference) {
+        require(tenant, document);
+        return repo.findVersionOptional(tenant, document, versionId)
+                .or(() -> repo.findVersionByStorageReference(tenant, document, storageReference))
+                .orElseThrow(() -> new com.clouddocs.operations.api.ResourceNotFoundException("Document version not found in this tenant"));
+    }
+
     public DocumentVersion requireVersionForRead(User u, UUID tenant, UUID document, UUID version) {
         auth.requireMembership(u, tenant);
         return requireVersion(tenant, document, version);
@@ -67,11 +74,31 @@ public class DocumentService {
     }
 
     public PageResponse<Document> list(User u, UUID tenant, DocumentStatus status, int page, int size) {
+        return list(u, tenant, status, null, page, size);
+    }
+
+    public PageResponse<Document> list(User u, UUID tenant, DocumentStatus status, String query, int page, int size) {
         auth.requireMembership(u, tenant);
         if (page < 0 || size < 1 || size > 100) {
             throw new InvalidRequestException("page must be >= 0 and size must be between 1 and 100");
         }
-        return repo.findPage(tenant, status, page, size);
+        return repo.searchPage(tenant, status, query, page, size);
+    }
+
+    public void saveVersionIntelligence(UUID tenant, UUID documentId, UUID versionId,
+                                        String extractedText, String summary, Integer pageCount,
+                                        Integer wordCount, String extractedMetadata) {
+        repo.saveVersionIntelligence(tenant, documentId, versionId, extractedText, summary, pageCount, wordCount, extractedMetadata);
+    }
+
+    public DocumentIntelligence getIntelligence(User u, UUID tenant, UUID documentId) {
+        auth.requireMembership(u, tenant);
+        Document d = require(tenant, documentId);
+        if (d.currentVersionId() == null) {
+            throw new com.clouddocs.operations.api.ResourceNotFoundException("Document has no uploaded version yet");
+        }
+        return repo.findIntelligence(tenant, documentId, d.currentVersionId())
+                .orElseThrow(() -> new com.clouddocs.operations.api.ResourceNotFoundException("Document intelligence not found"));
     }
 
     public Document update(User u, UUID tenant, UUID id, String name, String description, UUID folder) {

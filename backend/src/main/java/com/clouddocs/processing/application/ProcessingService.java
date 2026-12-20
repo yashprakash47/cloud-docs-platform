@@ -8,14 +8,13 @@ import com.clouddocs.processing.domain.*;
 import com.clouddocs.processing.infrastructure.JdbcProcessingRepository;
 import com.clouddocs.storage.application.DocumentStorage;
 import com.clouddocs.tenancy.application.TenantAuthorizationService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -31,15 +30,24 @@ public class ProcessingService {
     private final TenantAuthorizationService authorization;
     private final DocumentStorage storage;
     private final ApplicationEventPublisher events;
+    private final DocumentContentExtractor extractor;
 
     public ProcessingService(JdbcProcessingRepository repository, DocumentService documents,
                              TenantAuthorizationService authorization, DocumentStorage storage,
                              ApplicationEventPublisher events) {
+        this(repository, documents, authorization, storage, events, new DocumentContentExtractor());
+    }
+
+    @Autowired
+    public ProcessingService(JdbcProcessingRepository repository, DocumentService documents,
+                             TenantAuthorizationService authorization, DocumentStorage storage,
+                             ApplicationEventPublisher events, DocumentContentExtractor extractor) {
         this.repository = repository;
         this.documents = documents;
         this.authorization = authorization;
         this.storage = storage;
         this.events = events;
+        this.extractor = extractor != null ? extractor : new DocumentContentExtractor();
     }
 
     @Transactional
@@ -50,8 +58,15 @@ public class ProcessingService {
         var existing = repository.findByMessageId(message.messageId());
         if (existing.isPresent()) return existing.get();
         DocumentReference reference = referenceFrom(message.objectKey());
-        documents.requireVersion(reference.tenantId(), reference.documentId(), reference.versionId());
-        return repository.insertQueued(reference.tenantId(), reference.documentId(), reference.versionId(), message.messageId());
+        DocumentVersion version = resolveVersion(reference, message.objectKey());
+        UUID resolvedVersionId = version != null ? version.id() : reference.versionId();
+        return repository.insertQueued(reference.tenantId(), reference.documentId(), resolvedVersionId, message.messageId());
+    }
+
+    private DocumentVersion resolveVersion(DocumentReference reference, String objectKey) {
+        DocumentVersion version = documents.requireVersionByIdOrReference(
+                reference.tenantId(), reference.documentId(), reference.versionId(), objectKey);
+        return version != null ? version : documents.requireVersion(reference.tenantId(), reference.documentId(), reference.versionId());
     }
 
     @Transactional
@@ -101,6 +116,9 @@ public class ProcessingService {
         }
         if (repository.markSucceeded(tenantId, jobId, attemptNumber) != 1) {
             throw new InvalidRequestException("Processing job could not be completed");
+        }
+        if (result != null && result.summary() != null) {
+            repository.updateResultSummary(tenantId, jobId, result.summary());
         }
         ProcessingJob completed = repository.findByIdAndTenant(tenantId, jobId);
         events.publishEvent(new ProcessingCompletedEvent(completed, result));
@@ -154,21 +172,34 @@ public class ProcessingService {
         if (!storage.exists(version.storageReference())) {
             throw new IOException("Referenced storage object does not exist");
         }
-        MessageDigest digest = sha256();
-        long size = 0;
+        DocumentContentExtractor.ExtractionResult extraction;
         try (InputStream input = storage.download(version.storageReference())) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = input.read(buffer)) != -1) {
-                size += read;
-                digest.update(buffer, 0, read);
-            }
+            extraction = extractor.inspectAndExtract(version, input);
         }
-        String checksum = hex(digest.digest());
-        if (version.sizeBytes() != size) throw new IOException("Stored object size does not match document metadata");
-        boolean verified = version.checksum() == null || version.checksum().equalsIgnoreCase(checksum);
-        if (!verified) throw new IOException("Stored object checksum does not match document metadata");
-        return new ProcessingResult(size, checksum, version.checksum() != null);
+        if (version.sizeBytes() != extraction.sizeBytes()) {
+            throw new IOException("Stored object size does not match document metadata");
+        }
+        boolean verified = version.checksum() == null || version.checksum().equalsIgnoreCase(extraction.sha256());
+        if (!verified) {
+            throw new IOException("Stored object checksum does not match document metadata");
+        }
+        documents.saveVersionIntelligence(
+                version.tenantId(),
+                version.documentId(),
+                version.id(),
+                extraction.extractedText(),
+                extraction.summary(),
+                extraction.pageCount(),
+                extraction.wordCount(),
+                extraction.metadataJson());
+        return new ProcessingResult(
+                extraction.sizeBytes(),
+                extraction.sha256(),
+                version.checksum() != null,
+                extraction.magicBytesVerified(),
+                extraction.pageCount(),
+                extraction.wordCount(),
+                extraction.summary());
     }
 
     private DocumentReference referenceFrom(String key) {
@@ -184,17 +215,6 @@ public class ProcessingService {
 
     private String safeMessage(Exception exception) {
         return exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage();
-    }
-
-    private MessageDigest sha256() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException exception) { throw new IllegalStateException("SHA-256 is unavailable", exception); }
-    }
-
-    private String hex(byte[] bytes) {
-        StringBuilder result = new StringBuilder(bytes.length * 2);
-        for (byte value : bytes) result.append(String.format("%02x", value));
-        return result.toString();
     }
 
     private record DocumentReference(UUID tenantId, UUID documentId, UUID versionId) { }

@@ -1,0 +1,8 @@
+clouddocs:
+  auth:
+    allow-legacy-header: true
+    jwt:
+      secret: test-only-hmac-sha256-jwt-secret-key-at-least-32-bytes
+      expiration-seconds: 3600
+  processing:
+    local-auto-process: false

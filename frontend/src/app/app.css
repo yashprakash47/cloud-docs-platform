@@ -3135,3 +3135,202 @@ html, body {
   }
 }
 
+
+/* ==========================================================================
+   JWT AUTH, SHARE LINKS, DOCUMENT INTELLIGENCE & PUBLIC SHARE VIEW
+   ========================================================================== */
+.auth-info-banner {
+  background: var(--primary-light);
+  color: var(--primary);
+  border: 1px solid var(--brand-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.google-gsi-slot {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  min-height: 42px;
+}
+
+.action-pill-btn.share-btn {
+  color: var(--primary);
+  border-color: var(--brand-border);
+  background: var(--primary-light);
+}
+
+.action-pill-btn.share-btn:hover {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.share-created-banner {
+  background: var(--badge-active-bg);
+  border: 1px solid var(--badge-active-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-copy-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.share-url-readonly {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.share-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.share-checkbox-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.share-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.share-links-section h4 {
+  font-size: 13px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  margin: 0 0 8px 0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.intelligence-summary-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.intelligence-summary-box p {
+  margin: 4px 0 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.intelligence-label {
+  display: block;
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--primary);
+}
+
+.viewer-mode-tabs {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.viewer-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  padding: 4px 10px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.viewer-mode-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.share-public-main {
+  flex: 1;
+  max-width: 980px;
+  width: 100%;
+  margin: 36px auto;
+  padding: 0 20px;
+}
+
+.share-public-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.share-public-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.share-public-title {
+  margin: 0 0 6px 0;
+  font-size: 22px;
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+}
+
+.share-public-desc {
+  margin: 0 0 10px 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.share-public-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .share-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .share-checkbox-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

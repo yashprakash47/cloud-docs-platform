@@ -76,6 +76,11 @@ public class JdbcProcessingRepository {
         return updated;
     }
 
+    public void updateResultSummary(UUID tenantId, UUID jobId, String resultSummary) {
+        jdbc.update("UPDATE processing_jobs SET result_summary=? WHERE tenant_id=? AND id=?",
+                resultSummary, tenantId, jobId);
+    }
+
     public int markFailed(UUID tenantId, UUID jobId, int attemptNumber, String reason) {
         int updated = jdbc.update("UPDATE processing_jobs SET status='FAILED', completed_at=CURRENT_TIMESTAMP, failure_reason=? WHERE tenant_id=? AND id=? AND status='RUNNING'",
                 reason, tenantId, jobId);
@@ -102,10 +107,19 @@ public class JdbcProcessingRepository {
     }
 
     private ProcessingJob mapJob(ResultSet rs, int row) throws SQLException {
-        return new ProcessingJob(rs.getObject("id", UUID.class), rs.getObject("tenant_id", UUID.class),
-                rs.getObject("document_id", UUID.class), rs.getObject("document_version_id", UUID.class),
-                ProcessingJobStatus.valueOf(rs.getString("status")), instant(rs, "created_at"), instant(rs, "started_at"),
-                instant(rs, "completed_at"), rs.getString("failure_reason"), rs.getInt("attempt_count"), rs.getString("message_id"));
+        return new ProcessingJob(
+                rs.getObject("id", UUID.class),
+                rs.getObject("tenant_id", UUID.class),
+                rs.getObject("document_id", UUID.class),
+                rs.getObject("document_version_id", UUID.class),
+                ProcessingJobStatus.valueOf(rs.getString("status")),
+                instant(rs, "created_at"),
+                instant(rs, "started_at"),
+                instant(rs, "completed_at"),
+                rs.getString("failure_reason"),
+                rs.getInt("attempt_count"),
+                rs.getString("message_id"),
+                rs.getString("result_summary"));
     }
 
     private ProcessingAttempt mapAttempt(ResultSet rs, int row) throws SQLException {
