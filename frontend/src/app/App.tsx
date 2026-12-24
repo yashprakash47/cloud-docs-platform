@@ -1,4 +1,35 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Archive,
+  Check,
+  Clock,
+  Copy,
+  Download,
+  Eye,
+  FilePlus2,
+  FileText,
+  Folder as FolderIcon,
+  FolderOpen,
+  Inbox,
+  LogOut,
+  Menu,
+  Moon,
+  Plus,
+  RotateCcw,
+  Search,
+  SearchX,
+  Share2,
+  Sparkles,
+  Sun,
+  Tag as TagIcon,
+  Trash2,
+  Upload,
+  UploadCloud,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   api,
   User,
@@ -23,6 +54,15 @@ import {
 import { LandingPage } from './LandingPage';
 import { PublicSharePage } from './PublicSharePage';
 import { Footer } from './Footer';
+import { ConfirmDialogState, ConfirmModal, ToastContainer, ToastItem, ToastVariant } from './ToastAndConfirm';
+import {
+  BACKDROP_MOTION,
+  DRAWER_MOTION,
+  LIST_CROSSFADE_MOTION,
+  MODAL_MOTION,
+  TRANSITION_BASE,
+  TRANSITION_FAST,
+} from './motion';
 import './app.css';
 
 export function App() {
@@ -36,6 +76,11 @@ export function App() {
   const [selectedTenant, setSelectedTenant] = useState<Tenant | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState<boolean>(false);
+
+  // Toasts & confirmation modal state
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [isConfirmBusy, setIsConfirmBusy] = useState<boolean>(false);
 
   // Search and status filter state
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -71,14 +116,22 @@ export function App() {
   const [shareError, setShareError] = useState<string | null>(null);
   const [copiedShareUrl, setCopiedShareUrl] = useState<boolean>(false);
 
-  // Upload modal state
+  // Upload modal & drag-and-drop inline upload state
   const [isUploadOpen, setIsUploadOpen] = useState<boolean>(false);
   const [docName, setDocName] = useState<string>('');
   const [docDescription, setDocDescription] = useState<string>('');
   const [uploadFolderId, setUploadFolderId] = useState<string>('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadPercent, setUploadPercent] = useState<number>(0);
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
+  const dragCounterRef = useRef<number>(0);
+  const [inlineUpload, setInlineUpload] = useState<{
+    filename: string;
+    stage: string;
+    percent: number;
+  } | null>(null);
 
   // Tags state
   const [docTags, setDocTags] = useState<Record<string, Tag[]>>({});
@@ -113,6 +166,29 @@ export function App() {
     }
   });
 
+  function pushToast(variant: ToastVariant, title: string, message?: string) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setToasts(prev => [...prev, { id, variant, title, message }]);
+    window.setTimeout(() => {
+      setToasts(prev => prev.filter(t => t.id !== id));
+    }, 3500);
+  }
+
+  function dismissToast(id: string) {
+    setToasts(prev => prev.filter(t => t.id !== id));
+  }
+
+  async function executeConfirm() {
+    if (!confirmDialog) return;
+    setIsConfirmBusy(true);
+    try {
+      await confirmDialog.onConfirm();
+      setConfirmDialog(null);
+    } finally {
+      setIsConfirmBusy(false);
+    }
+  }
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try {
@@ -142,6 +218,7 @@ export function App() {
       setDocuments([]);
       setFolders([]);
       setSelectedTenant(null);
+      pushToast('info', 'Session expired', 'Please sign in again.');
     };
     window.addEventListener('clouddocs:unauthorized', onUnauthorized);
     return () => window.removeEventListener('clouddocs:unauthorized', onUnauthorized);
@@ -219,6 +296,7 @@ export function App() {
       });
     } catch (err) {
       console.error('Failed to load documents:', err);
+      pushToast('error', 'Failed to load documents', err instanceof Error ? err.message : undefined);
     } finally {
       setIsLoadingDocs(false);
     }
@@ -235,6 +313,7 @@ export function App() {
       setSelectedFolderId(created.id);
       setIsCreateFolderOpen(false);
       setNewFolderName('');
+      pushToast('success', 'Folder created', created.name);
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : 'Failed to create folder');
     } finally {
@@ -245,18 +324,30 @@ export function App() {
   function openUploadModal() {
     setDocName('');
     setDocDescription('');
-    setUploadFolderId(selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : '');
+    setUploadFolderId(selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' && selectedFolderId !== 'TRASH' ? selectedFolderId : '');
     setSelectedFile(null);
     setUploadStatus(null);
+    setUploadPercent(0);
     setIsUploadOpen(true);
+  }
+
+  function validateCandidateFile(file: File): string | null {
+    if (file.size > 10 * 1024 * 1024) {
+      return 'File exceeds maximum size limit of 10 MB.';
+    }
+    const mime = getExactMimeType(file);
+    if (!mime || !ALLOWED_MIME_TYPES.includes(mime as AllowedMimeType)) {
+      return 'Only .txt, .pdf, and .png files are supported.';
+    }
+    return null;
   }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
-      const mime = getExactMimeType(file);
-      if (!mime || !ALLOWED_MIME_TYPES.includes(mime as AllowedMimeType)) {
-        alert('File type is not allowed. Only text/plain (.txt), application/pdf (.pdf), and image/png (.png) are supported.');
+      const validationError = validateCandidateFile(file);
+      if (validationError) {
+        pushToast('error', 'Unsupported file', validationError);
         e.target.value = '';
         setSelectedFile(null);
         return;
@@ -273,19 +364,15 @@ export function App() {
     e.preventDefault();
     if (!selectedTenant || !selectedFile || !docName.trim()) return;
 
-    if (selectedFile.size > 10 * 1024 * 1024) {
-      alert('File exceeds maximum size limit of 10 MB');
-      return;
-    }
-
-    const exactMime = getExactMimeType(selectedFile);
-    if (!exactMime || !ALLOWED_MIME_TYPES.includes(exactMime as AllowedMimeType)) {
-      alert('File type is not allowed. Allowed types: text/plain (.txt), application/pdf (.pdf), and image/png (.png)');
+    const validationError = validateCandidateFile(selectedFile);
+    if (validationError) {
+      pushToast('error', 'Invalid file', validationError);
       return;
     }
 
     setIsUploading(true);
-    setUploadStatus('Creating document intent...');
+    setUploadStatus('Creating document record...');
+    setUploadPercent(4);
 
     try {
       const doc = await api.createDocument(
@@ -296,20 +383,112 @@ export function App() {
       );
 
       setUploadStatus('Initiating presigned upload...');
-      await api.uploadDocumentFile(selectedTenant.id, doc.id, selectedFile, stage => setUploadStatus(stage));
+      await api.uploadDocumentFile(
+        selectedTenant.id,
+        doc.id,
+        selectedFile,
+        stage => setUploadStatus(stage),
+        pct => setUploadPercent(pct)
+      );
 
       setUploadStatus('Upload complete! Refreshing catalog...');
+      setUploadPercent(100);
       await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast('success', 'Document uploaded', selectedFile.name);
 
       setTimeout(() => {
         setIsUploadOpen(false);
         setIsUploading(false);
         setUploadStatus(null);
-      }, 500);
+        setUploadPercent(0);
+      }, 350);
     } catch (err: unknown) {
       console.error(err);
-      setUploadStatus(err instanceof Error ? err.message : 'Upload failed');
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setUploadStatus(msg);
       setIsUploading(false);
+      pushToast('error', 'Upload failed', msg);
+    }
+  }
+
+  async function handleDroppedFiles(fileList: FileList) {
+    if (!selectedTenant || selectedFolderId === 'TRASH') return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const targetFolder = selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : null;
+    let uploadedCount = 0;
+
+    for (const file of files) {
+      const validationError = validateCandidateFile(file);
+      if (validationError) {
+        pushToast('error', `Skipped ${file.name}`, validationError);
+        continue;
+      }
+
+      const title = file.name.replace(/\.[^/.]+$/, '') || file.name;
+      setInlineUpload({ filename: file.name, stage: 'Preparing presigned transfer...', percent: 5 });
+      try {
+        const doc = await api.createDocument(selectedTenant.id, title, undefined, targetFolder);
+        await api.uploadDocumentFile(
+          selectedTenant.id,
+          doc.id,
+          file,
+          stage => setInlineUpload(prev => (prev ? { ...prev, stage } : prev)),
+          percent => setInlineUpload(prev => (prev ? { ...prev, percent } : prev))
+        );
+        uploadedCount++;
+      } catch (err) {
+        pushToast('error', `Failed to upload ${file.name}`, err instanceof Error ? err.message : undefined);
+      }
+    }
+
+    setInlineUpload(null);
+    if (uploadedCount > 0) {
+      await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast(
+        'success',
+        uploadedCount === 1 ? 'Upload complete' : `${uploadedCount} files uploaded`,
+        uploadedCount === 1 ? files[0].name : undefined
+      );
+    }
+  }
+
+  function handleWorkspaceDragEnter(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes('Files') || selectedFolderId === 'TRASH' || !selectedTenant) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDragOver(true);
+  }
+
+  function handleWorkspaceDragOver(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes('Files') || selectedFolderId === 'TRASH' || !selectedTenant) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function handleWorkspaceDragLeave(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }
+
+  function handleWorkspaceDrop(e: React.DragEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+    if (selectedFolderId === 'TRASH') {
+      pushToast('info', 'Cannot upload to Trash', 'Switch to All Documents or a folder to upload.');
+      return;
+    }
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleDroppedFiles(e.dataTransfer.files);
     }
   }
 
@@ -335,6 +514,7 @@ export function App() {
         }));
       }
 
+      pushToast('success', 'Tag attached', `#${tag.name}`);
       setNewTagName('');
       setActiveDocForTag(null);
     } catch (err) {
@@ -353,6 +533,7 @@ export function App() {
         [docId]: [...(prev[docId] || []), tag],
       }));
       setActiveDocForTag(null);
+      pushToast('success', 'Tag attached', `#${tag.name}`);
     } catch (err) {
       setTagError(err instanceof Error ? err.message : 'Failed to attach tag');
     }
@@ -366,8 +547,9 @@ export function App() {
         ...prev,
         [docId]: (prev[docId] || []).filter(t => t.id !== tagId),
       }));
+      pushToast('info', 'Tag removed');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to remove tag');
+      pushToast('error', 'Failed to remove tag', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -376,7 +558,7 @@ export function App() {
     try {
       await api.downloadDocument(selectedTenant.id, doc.id, doc.currentVersionId, doc.name);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to download document');
+      pushToast('error', 'Download failed', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -460,6 +642,7 @@ export function App() {
       setCreatedShare(created);
       setShareLinks(prev => [created.link, ...prev]);
       setShareLabel('');
+      pushToast('success', 'Share link created', 'Ready to copy and share externally.');
     } catch (err) {
       setShareError(err instanceof Error ? err.message : 'Failed to create share link');
     } finally {
@@ -472,6 +655,7 @@ export function App() {
     try {
       const updated = await api.revokeShareLink(selectedTenant.id, activeDocForShare.id, shareId);
       setShareLinks(prev => prev.map(l => (l.id === shareId ? updated : l)));
+      pushToast('info', 'Share link revoked');
     } catch (err) {
       setShareError(err instanceof Error ? err.message : 'Failed to revoke share link');
     }
@@ -482,63 +666,75 @@ export function App() {
     try {
       await navigator.clipboard.writeText(fullUrl);
       setCopiedShareUrl(true);
+      pushToast('success', 'Link copied to clipboard');
       setTimeout(() => setCopiedShareUrl(false), 2500);
     } catch {
-      window.prompt('Copy share link:', fullUrl);
+      pushToast('info', 'Copy manually', fullUrl);
     }
   }
 
-  async function handleArchive(docId: string) {
+  async function handleArchive(doc: DocumentItem) {
     if (!selectedTenant) return;
     try {
-      await api.archiveDocument(selectedTenant.id, docId);
-      await loadDocuments(selectedTenant.id);
+      await api.archiveDocument(selectedTenant.id, doc.id);
+      await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast('success', 'Document archived', doc.name);
     } catch (err) {
-      alert('Failed to archive document');
+      pushToast('error', 'Failed to archive document', err instanceof Error ? err.message : undefined);
     }
   }
 
-  async function handleUnarchive(docId: string) {
+  async function handleUnarchive(doc: DocumentItem) {
     if (!selectedTenant) return;
     try {
-      await api.unarchiveDocument(selectedTenant.id, docId);
-      await loadDocuments(selectedTenant.id);
+      await api.unarchiveDocument(selectedTenant.id, doc.id);
+      await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast('success', 'Document unarchived', doc.name);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to unarchive document');
+      pushToast('error', 'Failed to unarchive document', err instanceof Error ? err.message : undefined);
     }
   }
 
-  async function handleTrash(docId: string) {
+  async function handleTrash(doc: DocumentItem) {
     if (!selectedTenant) return;
     try {
-      await api.moveToTrash(selectedTenant.id, docId);
-      await loadDocuments(selectedTenant.id);
+      await api.moveToTrash(selectedTenant.id, doc.id);
+      await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast('info', 'Moved to Trash', `${doc.name} will be retained for 30 days.`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to move document to trash');
+      pushToast('error', 'Failed to move document to trash', err instanceof Error ? err.message : undefined);
     }
   }
 
-  async function handleRestore(docId: string) {
+  async function handleRestore(doc: DocumentItem) {
     if (!selectedTenant) return;
     try {
-      await api.restoreDocument(selectedTenant.id, docId);
-      await loadDocuments(selectedTenant.id);
+      await api.restoreDocument(selectedTenant.id, doc.id);
+      await loadDocuments(selectedTenant.id, searchQuery);
+      pushToast('success', 'Document restored', doc.name);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to restore document');
+      pushToast('error', 'Failed to restore document', err instanceof Error ? err.message : undefined);
     }
   }
 
-  async function handlePermanentDelete(doc: DocumentItem) {
+  function requestPermanentDelete(doc: DocumentItem) {
     if (!selectedTenant) return;
-    const confirmMsg = `Are you sure you want to permanently delete "${doc.name}"?\n\nThis will purge all versions and AWS S3 stored files. This action CANNOT be undone.`;
-    if (!window.confirm(confirmMsg)) return;
-
-    try {
-      await api.permanentlyDeleteDocument(selectedTenant.id, doc.id);
-      await loadDocuments(selectedTenant.id);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to permanently delete document');
-    }
+    const tenantId = selectedTenant.id;
+    setConfirmDialog({
+      title: 'Permanently delete document?',
+      message: `"${doc.name}" and all stored versions in S3 will be permanently purged. This action cannot be undone.`,
+      confirmLabel: 'Delete Forever',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.permanentlyDeleteDocument(tenantId, doc.id);
+          await loadDocuments(tenantId, searchQuery);
+          pushToast('success', 'Document permanently deleted', doc.name);
+        } catch (err) {
+          pushToast('error', 'Failed to permanently delete document', err instanceof Error ? err.message : undefined);
+        }
+      },
+    });
   }
 
   async function openJobsDrawer(doc: DocumentItem) {
@@ -550,6 +746,7 @@ export function App() {
       setJobs(jobList);
     } catch (err) {
       console.error('Failed to load jobs:', err);
+      pushToast('error', 'Failed to load processing jobs');
     } finally {
       setIsLoadingJobs(false);
     }
@@ -561,8 +758,9 @@ export function App() {
       await api.retryProcessingJob(selectedTenant.id, jobId);
       const jobList = await api.getProcessingJobs(selectedTenant.id, activeDocForJobs.id);
       setJobs(jobList);
+      pushToast('success', 'Processing job re-queued');
     } catch (err) {
-      alert('Failed to retry job');
+      pushToast('error', 'Failed to retry job', err instanceof Error ? err.message : undefined);
     }
   }
 
@@ -594,9 +792,11 @@ export function App() {
     setIsAddingMember(true);
     setMemberError(null);
     try {
-      const created = await api.addMembership(selectedTenant.id, newMemberEmail.trim(), newMemberRole);
+      const addedEmail = newMemberEmail.trim();
+      const created = await api.addMembership(selectedTenant.id, addedEmail, newMemberRole);
       setMemberships(prev => [...prev, created]);
       setNewMemberEmail('');
+      pushToast('success', 'Team member added', addedEmail);
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : 'Failed to add member');
     } finally {
@@ -604,17 +804,29 @@ export function App() {
     }
   }
 
-  async function handleRemoveMember(membershipId: string) {
+  function requestRemoveMember(membership: Membership) {
     if (!selectedTenant) return;
-    try {
-      await api.removeMembership(selectedTenant.id, membershipId);
-      setMemberships(prev => prev.filter(m => m.id !== membershipId));
-    } catch (err) {
-      setMemberError(err instanceof Error ? err.message : 'Failed to remove member');
-    }
+    const tenantId = selectedTenant.id;
+    const label = membership.userEmail || membership.userId;
+    setConfirmDialog({
+      title: 'Remove team member?',
+      message: `${label} will immediately lose access to ${selectedTenant.name}.`,
+      confirmLabel: 'Remove Member',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.removeMembership(tenantId, membership.id);
+          setMemberships(prev => prev.filter(m => m.id !== membership.id));
+          pushToast('info', 'Member removed', label);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to remove member';
+          setMemberError(msg);
+          pushToast('error', 'Failed to remove member', msg);
+        }
+      },
+    });
   }
 
-  // Filter documents by folder and status (full-text search is executed on the backend via q=)
   const filteredDocuments = documents.filter(doc => {
     if (selectedFolderId === 'TRASH') {
       if (doc.status !== 'TRASH') return false;
@@ -638,31 +850,15 @@ export function App() {
   function getFileIcon(filename: string) {
     const ext = filename.split('.').pop()?.toLowerCase() || '';
     if (ext === 'pdf') {
-      return (
-        <span className="file-badge file-badge-pdf" title="Adobe PDF">
-          PDF
-        </span>
-      );
+      return <span className="file-badge file-badge-pdf" title="Adobe PDF">PDF</span>;
     }
     if (ext === 'png') {
-      return (
-        <span className="file-badge file-badge-png" title="PNG Image">
-          PNG
-        </span>
-      );
+      return <span className="file-badge file-badge-png" title="PNG Image">PNG</span>;
     }
     if (ext === 'txt') {
-      return (
-        <span className="file-badge file-badge-txt" title="Plain Text">
-          TXT
-        </span>
-      );
+      return <span className="file-badge file-badge-txt" title="Plain Text">TXT</span>;
     }
-    return (
-      <span className="file-badge file-badge-generic" title="Document">
-        DOC
-      </span>
-    );
+    return <span className="file-badge file-badge-generic" title="Document">DOC</span>;
   }
 
   if (shareTokenFromUrl) {
@@ -689,6 +885,8 @@ export function App() {
     );
   }
 
+  const activeFolderObj = folders.find(f => f.id === selectedFolderId);
+
   return (
     <div className="app-layout">
       {/* Mobile Top Bar */}
@@ -699,11 +897,7 @@ export function App() {
           onClick={() => setIsMobileNavOpen(!isMobileNavOpen)}
           aria-label="Toggle navigation menu"
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <line x1="3" y1="6" x2="21" y2="6"></line>
-            <line x1="3" y1="18" x2="21" y2="18"></line>
-          </svg>
+          <Menu size={20} strokeWidth={1.75} />
         </button>
         <div className="mobile-brand">
           <div className="brand-logo-icon">CD</div>
@@ -716,7 +910,7 @@ export function App() {
           aria-label={`Toggle to ${theme === 'light' ? 'dark' : 'light'} mode`}
           title={`Toggle to ${theme === 'light' ? 'dark' : 'light'} mode`}
         >
-          {theme === 'light' ? '🌙' : '☀️'}
+          {theme === 'light' ? <Moon size={16} strokeWidth={1.75} /> : <Sun size={16} strokeWidth={1.75} />}
         </button>
       </header>
 
@@ -725,12 +919,7 @@ export function App() {
         <div className="sidebar-top">
           <div className="brand-header">
             <div className="brand-logo-icon">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-              </svg>
+              <FileText size={18} strokeWidth={1.75} />
             </div>
             <div className="brand-text">
               <span className="brand-logo-name">CloudDocs</span>
@@ -742,7 +931,7 @@ export function App() {
               onClick={() => setIsMobileNavOpen(false)}
               aria-label="Close menu"
             >
-              ✕
+              <X size={16} strokeWidth={1.75} />
             </button>
           </div>
 
@@ -778,14 +967,12 @@ export function App() {
                 className={`sidebar-link ${selectedFolderId === 'ALL' ? 'active' : ''}`}
                 onClick={() => { setSelectedFolderId('ALL'); setIsMobileNavOpen(false); }}
               >
-                <span className="link-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                  </svg>
-                </span>
+                {selectedFolderId === 'ALL' && (
+                  <motion.span layoutId="sidebar-active-pill" className="sidebar-active-pill" transition={TRANSITION_BASE} />
+                )}
+                <span className="link-icon"><FileText size={16} strokeWidth={1.75} /></span>
                 <span className="link-title">All Documents</span>
-                <span className="link-pill">{documents.filter(d => d.status !== 'TRASH').length}</span>
+                <span className="link-pill mono-num">{documents.filter(d => d.status !== 'TRASH').length}</span>
               </button>
 
               <button
@@ -793,14 +980,12 @@ export function App() {
                 className={`sidebar-link ${selectedFolderId === 'UNFILED' ? 'active' : ''}`}
                 onClick={() => { setSelectedFolderId('UNFILED'); setIsMobileNavOpen(false); }}
               >
-                <span className="link-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
-                    <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
-                  </svg>
-                </span>
+                {selectedFolderId === 'UNFILED' && (
+                  <motion.span layoutId="sidebar-active-pill" className="sidebar-active-pill" transition={TRANSITION_BASE} />
+                )}
+                <span className="link-icon"><Inbox size={16} strokeWidth={1.75} /></span>
                 <span className="link-title">Unfiled</span>
-                <span className="link-pill">{documents.filter(d => d.status !== 'TRASH' && !d.folderId).length}</span>
+                <span className="link-pill mono-num">{documents.filter(d => d.status !== 'TRASH' && !d.folderId).length}</span>
               </button>
 
               <button
@@ -808,16 +993,12 @@ export function App() {
                 className={`sidebar-link ${selectedFolderId === 'TRASH' ? 'active' : ''}`}
                 onClick={() => { setSelectedFolderId('TRASH'); setIsMobileNavOpen(false); }}
               >
-                <span className="link-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    <line x1="10" y1="11" x2="10" y2="17"></line>
-                    <line x1="14" y1="11" x2="14" y2="17"></line>
-                  </svg>
-                </span>
-                <span className="link-title">🗑️ Recently Deleted</span>
-                <span className="link-pill">{documents.filter(d => d.status === 'TRASH').length}</span>
+                {selectedFolderId === 'TRASH' && (
+                  <motion.span layoutId="sidebar-active-pill" className="sidebar-active-pill" transition={TRANSITION_BASE} />
+                )}
+                <span className="link-icon"><Trash2 size={16} strokeWidth={1.75} /></span>
+                <span className="link-title">Recently Deleted</span>
+                <span className="link-pill mono-num">{documents.filter(d => d.status === 'TRASH').length}</span>
               </button>
             </div>
 
@@ -835,7 +1016,8 @@ export function App() {
                   }}
                   title="Create new folder"
                 >
-                  + Add
+                  <Plus size={12} strokeWidth={2} />
+                  <span>Add</span>
                 </button>
               </div>
 
@@ -850,13 +1032,12 @@ export function App() {
                       className={`sidebar-link ${selectedFolderId === folder.id ? 'active' : ''}`}
                       onClick={() => { setSelectedFolderId(folder.id); setIsMobileNavOpen(false); }}
                     >
-                      <span className="link-icon">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                        </svg>
-                      </span>
+                      {selectedFolderId === folder.id && (
+                        <motion.span layoutId="sidebar-active-pill" className="sidebar-active-pill" transition={TRANSITION_BASE} />
+                      )}
+                      <span className="link-icon"><FolderIcon size={16} strokeWidth={1.75} /></span>
                       <span className="link-title" title={folder.name}>{folder.name}</span>
-                      <span className="link-pill">
+                      <span className="link-pill mono-num">
                         {documents.filter(d => d.status !== 'TRASH' && d.folderId === folder.id).length}
                       </span>
                     </button>
@@ -873,16 +1054,9 @@ export function App() {
                 className="sidebar-link"
                 onClick={() => { openMembersModal(); setIsMobileNavOpen(false); }}
               >
-                <span className="link-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-                    <circle cx="9" cy="7" r="4"></circle>
-                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-                  </svg>
-                </span>
+                <span className="link-icon"><Users size={16} strokeWidth={1.75} /></span>
                 <span className="link-title">Team Members</span>
-                <span className="link-pill">{memberships.length || '•'}</span>
+                <span className="link-pill mono-num">{memberships.length || '•'}</span>
               </button>
             </div>
           </nav>
@@ -903,26 +1077,48 @@ export function App() {
               title="Sign Out"
               aria-label="Sign Out"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-                <polyline points="16 17 21 12 16 7"></polyline>
-                <line x1="21" y1="12" x2="9" y2="12"></line>
-              </svg>
+              <LogOut size={15} strokeWidth={1.75} />
             </button>
           </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="app-body">
+      <div
+        className="app-body"
+        onDragEnter={handleWorkspaceDragEnter}
+        onDragOver={handleWorkspaceDragOver}
+        onDragLeave={handleWorkspaceDragLeave}
+        onDrop={handleWorkspaceDrop}
+      >
+        <AnimatePresence>
+          {isDragOver && (
+            <motion.div
+              className="dropzone-overlay"
+              role="region"
+              aria-label="Drop files to upload"
+              {...BACKDROP_MOTION}
+            >
+              <motion.div
+                className="dropzone-overlay-card"
+                initial={{ opacity: 0, scale: 0.96, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                transition={TRANSITION_FAST}
+              >
+                <UploadCloud size={36} strokeWidth={1.75} />
+                <h3>Drop files to upload</h3>
+                <p>PDF, PNG, or TXT files (up to 10 MB) will be uploaded directly to {activeFolderObj ? activeFolderObj.name : 'your workspace'}.</p>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Top Header / Bar */}
         <header className="top-header">
           <div className="header-left">
             <div className="search-bar">
-              <svg className="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
+              <Search className="search-icon" size={15} strokeWidth={1.75} />
               <input
                 type="text"
                 placeholder="Full-text search across names, tags, descriptions, and PDF/TXT content..."
@@ -936,21 +1132,20 @@ export function App() {
                   className="search-clear-btn"
                   onClick={() => setSearchQuery('')}
                   title="Clear search query"
+                  aria-label="Clear search query"
                 >
-                  ✕
+                  <X size={14} strokeWidth={1.75} />
                 </button>
               )}
             </div>
           </div>
 
           <div className="header-right">
-            {/* Health Badge */}
             <div className="system-health-pill" title="AWS EC2 Spring Boot Server Status">
               <span className={`health-dot ${healthStatus.toLowerCase()}`} />
               <span className="health-label">EC2: {healthStatus}</span>
             </div>
 
-            {/* User Profile Chip with Sign Out */}
             <div className="header-user-chip">
               <div className="user-avatar-circle small">{userEmail ? userEmail.charAt(0).toUpperCase() : 'U'}</div>
               <span className="header-user-email" title={userEmail || ''}>{userEmail}</span>
@@ -964,7 +1159,6 @@ export function App() {
               </button>
             </div>
 
-            {/* Theme Toggle Button */}
             <button
               type="button"
               className="theme-btn"
@@ -972,23 +1166,7 @@ export function App() {
               aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
               title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
             >
-              {theme === 'light' ? (
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-                </svg>
-              ) : (
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="5"></circle>
-                  <line x1="12" y1="1" x2="12" y2="3"></line>
-                  <line x1="12" y1="21" x2="12" y2="23"></line>
-                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-                  <line x1="1" y1="12" x2="3" y2="12"></line>
-                  <line x1="21" y1="12" x2="23" y2="12"></line>
-                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-                </svg>
-              )}
+              {theme === 'light' ? <Moon size={15} strokeWidth={1.75} /> : <Sun size={15} strokeWidth={1.75} />}
               <span className="theme-btn-text">{theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
             </button>
           </div>
@@ -1010,7 +1188,7 @@ export function App() {
                       ? 'Unfiled'
                       : selectedFolderId === 'TRASH'
                       ? 'Recently Deleted'
-                      : folders.find(f => f.id === selectedFolderId)?.name || 'Folder'}
+                      : activeFolderObj?.name || 'Folder'}
                   </span>
                 </div>
                 <h1 className="page-heading">
@@ -1019,7 +1197,7 @@ export function App() {
                 <p className="page-subheading">
                   {selectedFolderId === 'TRASH'
                     ? 'Documents in the trash bin are retained for 30 days before permanent deletion from storage.'
-                    : 'Organize, secure, and inspect asynchronous event-driven pipelines for multi-tenant documents.'}
+                    : 'Drop files anywhere or upload to organize, index, and share documents securely.'}
                 </p>
               </div>
 
@@ -1030,29 +1208,52 @@ export function App() {
                     className="btn-upload"
                     onClick={openUploadModal}
                   >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                      <polyline points="17 8 12 3 7 8"></polyline>
-                      <line x1="12" y1="3" x2="12" y2="15"></line>
-                    </svg>
-                    Upload Document
+                    <Upload size={16} strokeWidth={1.75} />
+                    <span>Upload Document</span>
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Filter Tabs Bar (Odoo Style) */}
+            {/* Inline Drag-and-Drop Progress Bar */}
+            <AnimatePresence>
+              {inlineUpload && (
+                <motion.div
+                  className="inline-upload-progress-card"
+                  role="status"
+                  aria-live="polite"
+                  initial={{ opacity: 0, y: -6, scale: 0.99 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.99 }}
+                  transition={TRANSITION_FAST}
+                >
+                  <div className="inline-upload-meta">
+                    <span className="inline-upload-name">
+                      <UploadCloud size={15} strokeWidth={1.75} />
+                      <strong>{inlineUpload.filename}</strong>
+                      <span className="inline-upload-stage">— {inlineUpload.stage}</span>
+                    </span>
+                    <span className="inline-upload-pct mono-num">{inlineUpload.percent}%</span>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${inlineUpload.percent}%` }} />
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Filter Tabs Bar */}
             {selectedFolderId === 'TRASH' ? (
               <div className="status-tabs-row">
                 <div className="status-tabs-list">
                   <div className="trash-banner-info">
-                    <span className="trash-banner-icon">🗑️</span>
+                    <Trash2 size={15} strokeWidth={1.75} className="trash-banner-icon" />
                     <span><strong>Retention Policy:</strong> Items here are permanently purged after 30 days. You can restore them anytime or purge immediately.</span>
                   </div>
                 </div>
                 {searchQuery && (
                   <div className="search-match-pill">
-                    Filtering for "<strong>{searchQuery}</strong>" ({filteredDocuments.length} results)
+                    Filtering for "<strong>{searchQuery}</strong>" (<span className="mono-num">{filteredDocuments.length}</span> results)
                   </div>
                 )}
               </div>
@@ -1064,37 +1265,57 @@ export function App() {
                     className={`status-tab ${statusFilter === 'ALL' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('ALL')}
                   >
-                    All Documents <span className="tab-pill">{documents.filter(d => d.status !== 'TRASH').length}</span>
+                    {statusFilter === 'ALL' && (
+                      <motion.span layoutId="status-tab-pill" className="status-tab-pill" transition={TRANSITION_BASE} />
+                    )}
+                    <span className="status-tab-content">
+                      All Documents <span className="tab-pill mono-num">{documents.filter(d => d.status !== 'TRASH').length}</span>
+                    </span>
                   </button>
                   <button
                     type="button"
                     className={`status-tab ${statusFilter === 'ACTIVE' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('ACTIVE')}
                   >
-                    <span className="status-indicator-dot dot-active" />
-                    Active <span className="tab-pill">{documents.filter(d => d.status === 'ACTIVE').length}</span>
+                    {statusFilter === 'ACTIVE' && (
+                      <motion.span layoutId="status-tab-pill" className="status-tab-pill" transition={TRANSITION_BASE} />
+                    )}
+                    <span className="status-tab-content">
+                      <span className="status-indicator-dot dot-active" />
+                      Active <span className="tab-pill mono-num">{documents.filter(d => d.status === 'ACTIVE').length}</span>
+                    </span>
                   </button>
                   <button
                     type="button"
                     className={`status-tab ${statusFilter === 'DRAFT' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('DRAFT')}
                   >
-                    <span className="status-indicator-dot dot-draft" />
-                    Draft <span className="tab-pill">{documents.filter(d => d.status === 'DRAFT').length}</span>
+                    {statusFilter === 'DRAFT' && (
+                      <motion.span layoutId="status-tab-pill" className="status-tab-pill" transition={TRANSITION_BASE} />
+                    )}
+                    <span className="status-tab-content">
+                      <span className="status-indicator-dot dot-draft" />
+                      Draft <span className="tab-pill mono-num">{documents.filter(d => d.status === 'DRAFT').length}</span>
+                    </span>
                   </button>
                   <button
                     type="button"
                     className={`status-tab ${statusFilter === 'ARCHIVED' ? 'active' : ''}`}
                     onClick={() => setStatusFilter('ARCHIVED')}
                   >
-                    <span className="status-indicator-dot dot-archived" />
-                    Archived <span className="tab-pill">{documents.filter(d => d.status === 'ARCHIVED').length}</span>
+                    {statusFilter === 'ARCHIVED' && (
+                      <motion.span layoutId="status-tab-pill" className="status-tab-pill" transition={TRANSITION_BASE} />
+                    )}
+                    <span className="status-tab-content">
+                      <span className="status-indicator-dot dot-archived" />
+                      Archived <span className="tab-pill mono-num">{documents.filter(d => d.status === 'ARCHIVED').length}</span>
+                    </span>
                   </button>
                 </div>
 
                 {searchQuery && (
                   <div className="search-match-pill">
-                    Filtering for "<strong>{searchQuery}</strong>" ({filteredDocuments.length} results)
+                    Filtering for "<strong>{searchQuery}</strong>" (<span className="mono-num">{filteredDocuments.length}</span> results)
                   </div>
                 )}
               </div>
@@ -1102,28 +1323,76 @@ export function App() {
 
             {/* Documents Table Card */}
             <div className="dashboard-card">
-              {isLoadingDocs ? (
-                <div className="state-panel loading">
-                  <div className="loading-spinner" />
-                  <p>Loading document repository...</p>
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={`${selectedFolderId}:${statusFilter}:${searchQuery.trim()}:${isLoadingDocs ? 'loading' : 'ready'}`}
+                  {...LIST_CROSSFADE_MOTION}
+                >
+                  {isLoadingDocs ? (
+                <div className="table-wrapper" aria-label="Loading documents">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: '33%' }}>Document</th>
+                        <th style={{ width: '13%' }}>Folder</th>
+                        <th style={{ width: '12%' }}>Status</th>
+                        <th style={{ width: '18%' }}>Tags</th>
+                        <th style={{ width: '10%' }}>Created</th>
+                        <th style={{ width: '14%', textAlign: 'right' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[0, 1, 2, 3, 4].map(idx => (
+                        <tr key={idx} className="skeleton-row">
+                          <td>
+                            <div className="doc-item-group">
+                              <div className="skeleton-box skeleton-badge" />
+                              <div className="skeleton-col">
+                                <div className="skeleton-line skeleton-md" />
+                                <div className="skeleton-line skeleton-sm" />
+                              </div>
+                            </div>
+                          </td>
+                          <td><div className="skeleton-line skeleton-pill" /></td>
+                          <td><div className="skeleton-line skeleton-pill" /></td>
+                          <td><div className="skeleton-line skeleton-pill" /></td>
+                          <td><div className="skeleton-line skeleton-xs" /></td>
+                          <td><div className="skeleton-line skeleton-actions" /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ) : filteredDocuments.length === 0 ? (
                 <div className="state-panel empty">
                   <div className="empty-icon-circle">
-                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                      <polyline points="14 2 14 8 20 8"></polyline>
-                    </svg>
+                    {searchQuery ? (
+                      <SearchX size={28} strokeWidth={1.5} />
+                    ) : selectedFolderId === 'TRASH' ? (
+                      <Trash2 size={28} strokeWidth={1.5} />
+                    ) : activeFolderObj ? (
+                      <FolderOpen size={28} strokeWidth={1.5} />
+                    ) : (
+                      <FilePlus2 size={28} strokeWidth={1.5} />
+                    )}
                   </div>
-                  <h3>{selectedFolderId === 'TRASH' ? 'Trash is empty' : 'No documents found'}</h3>
+                  <h3>
+                    {searchQuery
+                      ? 'No matching documents'
+                      : selectedFolderId === 'TRASH'
+                      ? 'Trash is empty'
+                      : activeFolderObj
+                      ? `"${activeFolderObj.name}" is empty`
+                      : 'No documents yet'}
+                  </h3>
                   <p>
-                    {selectedFolderId === 'TRASH'
-                      ? 'No deleted documents in the trash bin.'
-                      : searchQuery
-                      ? `No documents match "${searchQuery}".`
+                    {searchQuery
+                      ? `No documents or extracted contents match "${searchQuery}".`
+                      : selectedFolderId === 'TRASH'
+                      ? 'Deleted documents stay in Trash for 30 days before permanent removal.'
                       : statusFilter !== 'ALL'
-                      ? `No documents with status "${statusFilter}" in this folder.`
-                      : 'Upload a document (.txt, .pdf, .png) to begin.'}
+                      ? `No documents with status "${statusFilter}" in this view.`
+                      : 'Upload or drag and drop a .txt, .pdf, or .png file to get started.'}
                   </p>
                   {searchQuery ? (
                     <button
@@ -1131,7 +1400,7 @@ export function App() {
                       className="btn-clear-search"
                       onClick={() => setSearchQuery('')}
                     >
-                      Reset Search Filter
+                      Clear search
                     </button>
                   ) : selectedFolderId !== 'TRASH' ? (
                     <button
@@ -1139,7 +1408,8 @@ export function App() {
                       className="btn-upload"
                       onClick={openUploadModal}
                     >
-                      + Upload Document
+                      <Upload size={15} strokeWidth={1.75} />
+                      <span>Upload Document</span>
                     </button>
                   ) : null}
                 </div>
@@ -1163,7 +1433,6 @@ export function App() {
                         const folder = folders.find(f => f.id === doc.folderId);
                         return (
                           <tr key={doc.id} className="data-row">
-                            {/* Document Details */}
                             <td className="cell-doc">
                               <div className="doc-item-group">
                                 {getFileIcon(doc.name)}
@@ -1176,23 +1445,22 @@ export function App() {
                               </div>
                             </td>
 
-                            {/* Folder */}
                             <td>
                               {folder ? (
                                 <span className="folder-chip">
-                                  📁 {folder.name}
+                                  <FolderIcon size={12} strokeWidth={1.75} />
+                                  <span>{folder.name}</span>
                                 </span>
                               ) : (
                                 <span className="folder-none">—</span>
                               )}
                             </td>
 
-                            {/* Status or Retention */}
                             <td>
                               {doc.status === 'TRASH' ? (
                                 <span className="retention-badge" title={`Trashed: ${doc.deletedAt ? new Date(doc.deletedAt).toLocaleString() : 'N/A'}`}>
-                                  <span className="retention-icon">⏳</span>
-                                  <span>Deletes in {getDaysRemaining(doc.deletedAt)} {getDaysRemaining(doc.deletedAt) === 1 ? 'day' : 'days'}</span>
+                                  <Clock size={12} strokeWidth={1.75} className="retention-icon" />
+                                  <span>Deletes in <span className="mono-num">{getDaysRemaining(doc.deletedAt)}</span> {getDaysRemaining(doc.deletedAt) === 1 ? 'day' : 'days'}</span>
                                 </span>
                               ) : (
                                 <span className={`status-badge status-${doc.status.toLowerCase()}`}>
@@ -1202,7 +1470,6 @@ export function App() {
                               )}
                             </td>
 
-                            {/* Tags */}
                             <td>
                               <div className="tags-flex">
                                 {(docTags[doc.id] || []).map(tag => (
@@ -1214,8 +1481,9 @@ export function App() {
                                         className="tag-close-btn"
                                         onClick={() => handleRemoveTag(doc.id, tag.id)}
                                         title={`Remove #${tag.name}`}
+                                        aria-label={`Remove #${tag.name}`}
                                       >
-                                        ×
+                                        <X size={11} strokeWidth={2} />
                                       </button>
                                     )}
                                   </span>
@@ -1231,13 +1499,13 @@ export function App() {
                                     }}
                                     title="Add tag to document"
                                   >
-                                    + Tag
+                                    <TagIcon size={11} strokeWidth={1.75} />
+                                    <span>+ Tag</span>
                                   </button>
                                 )}
                               </div>
                             </td>
 
-                            {/* Date */}
                             <td className="cell-date">
                               {new Date(selectedFolderId === 'TRASH' && doc.deletedAt ? doc.deletedAt : doc.createdAt).toLocaleDateString(undefined, {
                                 month: 'short',
@@ -1246,7 +1514,6 @@ export function App() {
                               })}
                             </td>
 
-                            {/* Action Buttons */}
                             <td className="cell-actions">
                               {doc.status === 'TRASH' ? (
                                 <div className="action-buttons-group">
@@ -1257,35 +1524,26 @@ export function App() {
                                       onClick={() => openPreview(doc)}
                                       title="Preview document in-app"
                                     >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                        <circle cx="12" cy="12" r="3"></circle>
-                                      </svg>
+                                      <Eye size={13} strokeWidth={1.75} />
                                       <span>View</span>
                                     </button>
                                   )}
                                   <button
                                     type="button"
                                     className="action-pill-btn restore-btn"
-                                    onClick={() => handleRestore(doc.id)}
+                                    onClick={() => handleRestore(doc)}
                                     title="Restore document to active status"
                                   >
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-                                      <path d="M3 3v5h5"></path>
-                                    </svg>
+                                    <RotateCcw size={13} strokeWidth={1.75} />
                                     <span>Restore</span>
                                   </button>
                                   <button
                                     type="button"
                                     className="action-pill-btn delete-forever-btn"
-                                    onClick={() => handlePermanentDelete(doc)}
+                                    onClick={() => requestPermanentDelete(doc)}
                                     title="Permanently purge document and S3 binaries"
                                   >
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <polyline points="3 6 5 6 21 6"></polyline>
-                                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                                    </svg>
+                                    <Trash2 size={13} strokeWidth={1.75} />
                                     <span>Delete Forever</span>
                                   </button>
                                 </div>
@@ -1298,10 +1556,7 @@ export function App() {
                                       onClick={() => openPreview(doc)}
                                       title="Preview document in-app"
                                     >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                        <circle cx="12" cy="12" r="3"></circle>
-                                      </svg>
+                                      <Eye size={13} strokeWidth={1.75} />
                                       <span>View</span>
                                     </button>
                                   )}
@@ -1313,11 +1568,7 @@ export function App() {
                                       onClick={() => handleDownload(doc)}
                                       title="Download document payload"
                                     >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                        <polyline points="7 10 12 15 17 10"></polyline>
-                                        <line x1="12" y1="15" x2="12" y2="3"></line>
-                                      </svg>
+                                      <Download size={13} strokeWidth={1.75} />
                                       <span>Download</span>
                                     </button>
                                   )}
@@ -1329,13 +1580,7 @@ export function App() {
                                       onClick={() => openShareModal(doc)}
                                       title="Create expiring external share link"
                                     >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <circle cx="18" cy="5" r="3"></circle>
-                                        <circle cx="6" cy="12" r="3"></circle>
-                                        <circle cx="18" cy="19" r="3"></circle>
-                                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                                      </svg>
+                                      <Share2 size={13} strokeWidth={1.75} />
                                       <span>Share</span>
                                     </button>
                                   )}
@@ -1344,13 +1589,10 @@ export function App() {
                                     <button
                                       type="button"
                                       className="action-pill-btn unarchive-btn"
-                                      onClick={() => handleUnarchive(doc.id)}
+                                      onClick={() => handleUnarchive(doc)}
                                       title="Restore document to active status"
                                     >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <polyline points="9 14 4 9 9 4"></polyline>
-                                        <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
-                                      </svg>
+                                      <RotateCcw size={13} strokeWidth={1.75} />
                                       <span>Unarchive</span>
                                     </button>
                                   )}
@@ -1361,9 +1603,7 @@ export function App() {
                                     onClick={() => openJobsDrawer(doc)}
                                     title="Inspect async SQS processing pipeline"
                                   >
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                                    </svg>
+                                    <Zap size={13} strokeWidth={1.75} />
                                     <span>Jobs</span>
                                   </button>
 
@@ -1371,9 +1611,10 @@ export function App() {
                                     <button
                                       type="button"
                                       className="action-pill-btn archive-btn"
-                                      onClick={() => handleArchive(doc.id)}
+                                      onClick={() => handleArchive(doc)}
                                       title="Archive document"
                                     >
+                                      <Archive size={13} strokeWidth={1.75} />
                                       <span>Archive</span>
                                     </button>
                                   )}
@@ -1381,13 +1622,10 @@ export function App() {
                                   <button
                                     type="button"
                                     className="action-pill-btn delete-btn"
-                                    onClick={() => handleTrash(doc.id)}
+                                    onClick={() => handleTrash(doc)}
                                     title="Move to Recently Deleted"
                                   >
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <polyline points="3 6 5 6 21 6"></polyline>
-                                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                                    </svg>
+                                    <Trash2 size={13} strokeWidth={1.75} />
                                     <span>Delete</span>
                                   </button>
                                 </div>
@@ -1400,6 +1638,8 @@ export function App() {
                   </table>
                 </div>
               )}
+                </motion.div>
+              </AnimatePresence>
             </div>
           </div>
           <Footer />
@@ -1411,12 +1651,15 @@ export function App() {
           ====================================================================== */}
 
       {/* New Folder Modal */}
-      {isCreateFolderOpen && (
-        <div className="modal-backdrop" onClick={() => setIsCreateFolderOpen(false)}>
-          <div className="modal-card modal-compact" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {isCreateFolderOpen && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={() => setIsCreateFolderOpen(false)}>
+            <motion.div className="modal-card modal-compact" {...MODAL_MOTION} onClick={e => e.stopPropagation()}>
             <div className="modal-top">
               <h3>Create New Folder</h3>
-              <button className="modal-dismiss" onClick={() => setIsCreateFolderOpen(false)}>✕</button>
+              <button className="modal-dismiss" onClick={() => setIsCreateFolderOpen(false)} aria-label="Close modal">
+                <X size={16} strokeWidth={1.75} />
+              </button>
             </div>
             <p className="modal-caption">Organize workspace documents under a dedicated category.</p>
 
@@ -1454,17 +1697,21 @@ export function App() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Add / Attach Tag Modal */}
-      {activeDocForTag && (
-        <div className="modal-backdrop" onClick={() => setActiveDocForTag(null)}>
-          <div className="modal-card modal-compact" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {activeDocForTag && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={() => setActiveDocForTag(null)}>
+            <motion.div className="modal-card modal-compact" {...MODAL_MOTION} onClick={e => e.stopPropagation()}>
             <div className="modal-top">
               <h3>Attach Tag: {activeDocForTag.name}</h3>
-              <button className="modal-dismiss" onClick={() => setActiveDocForTag(null)}>✕</button>
+              <button className="modal-dismiss" onClick={() => setActiveDocForTag(null)} aria-label="Close modal">
+                <X size={16} strokeWidth={1.75} />
+              </button>
             </div>
             <p className="modal-caption">Add classification tags to filter and search this document.</p>
 
@@ -1522,26 +1769,29 @@ export function App() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Upload Document Modal */}
-      {isUploadOpen && (
-        <div className="modal-backdrop" onClick={() => !isUploading && setIsUploadOpen(false)}>
-          <div className="modal-card modal-medium" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {isUploadOpen && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={() => !isUploading && setIsUploadOpen(false)}>
+            <motion.div className="modal-card modal-medium" {...MODAL_MOTION} onClick={e => e.stopPropagation()}>
             <div className="modal-top">
               <h3>Upload Document</h3>
               <button
                 className="modal-dismiss"
                 onClick={() => !isUploading && setIsUploadOpen(false)}
                 disabled={isUploading}
+                aria-label="Close modal"
               >
-                ✕
+                <X size={16} strokeWidth={1.75} />
               </button>
             </div>
             <p className="modal-caption">
-              Upload files into CloudDocs with direct-to-storage validation and async SQS processing.
+              Upload files directly into CloudDocs with presigned storage validation and async processing.
             </p>
 
             <form onSubmit={handleUpload}>
@@ -1580,12 +1830,11 @@ export function App() {
                 >
                   <option value="">(No folder — Unfiled)</option>
                   {folders.map(f => (
-                    <option key={f.id} value={f.id}>📁 {f.name}</option>
+                    <option key={f.id} value={f.id}>{f.name}</option>
                   ))}
                 </select>
               </div>
 
-              {/* File Dropzone */}
               <div className="form-field">
                 <label>File Payload *</label>
                 <div className={`dropzone-box ${selectedFile ? 'has-file' : ''}`}>
@@ -1599,11 +1848,7 @@ export function App() {
                   />
                   <label htmlFor="file-input" className="dropzone-label">
                     <div className="dropzone-icon">
-                      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                        <polyline points="17 8 12 3 7 8"></polyline>
-                        <line x1="12" y1="3" x2="12" y2="15"></line>
-                      </svg>
+                      <UploadCloud size={28} strokeWidth={1.75} />
                     </div>
                     {selectedFile ? (
                       <div className="selected-file-details">
@@ -1622,9 +1867,15 @@ export function App() {
               </div>
 
               {uploadStatus && (
-                <div className="upload-status-indicator">
-                  <div className="mini-spin" />
-                  <span>{uploadStatus}</span>
+                <div className="modal-upload-progress">
+                  <div className="upload-status-indicator">
+                    <div className="mini-spin" />
+                    <span>{uploadStatus}</span>
+                    <span className="mono-num" style={{ marginLeft: 'auto' }}>{uploadPercent}%</span>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${uploadPercent}%` }} />
+                  </div>
                 </div>
               )}
 
@@ -1646,17 +1897,21 @@ export function App() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Team Members Modal */}
-      {isMembersOpen && selectedTenant && (
-        <div className="modal-backdrop" onClick={() => setIsMembersOpen(false)}>
-          <div className="modal-card modal-wide" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {isMembersOpen && selectedTenant && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={() => setIsMembersOpen(false)}>
+            <motion.div className="modal-card modal-wide" {...MODAL_MOTION} onClick={e => e.stopPropagation()}>
             <div className="modal-top">
               <h3>Workspace Team: {selectedTenant.name}</h3>
-              <button className="modal-dismiss" onClick={() => setIsMembersOpen(false)}>✕</button>
+              <button className="modal-dismiss" onClick={() => setIsMembersOpen(false)} aria-label="Close modal">
+                <X size={16} strokeWidth={1.75} />
+              </button>
             </div>
             <p className="modal-caption">
               Control member permissions and multi-tenant access boundaries for this workspace.
@@ -1665,14 +1920,17 @@ export function App() {
             {memberError && <div className="error-alert">{memberError}</div>}
 
             {isLoadingMembers ? (
-              <div className="loading-state-mini">Loading workspace members...</div>
+              <div className="skeleton-stack">
+                <div className="skeleton-line skeleton-lg" />
+                <div className="skeleton-line skeleton-md" />
+              </div>
             ) : memberships.length === 0 ? (
               <div className="empty-state-mini">No members found in this workspace.</div>
             ) : (
               <div className="members-scroll-list">
                 {memberships.map(m => {
                   const email = m.userEmail || `User (${m.userId.substring(0, 8)}...)`;
-                  const isCurrentAdmin = email === 'admin@clouddocs.com';
+                  const isCurrentUser = email === userEmail;
                   return (
                     <div key={m.id} className="member-row-item">
                       <div className="member-avatar-box">
@@ -1680,7 +1938,7 @@ export function App() {
                       </div>
                       <div className="member-meta-block">
                         <span className="member-email-title">{email}</span>
-                        <span className="member-id-subtitle">ID: {m.id.substring(0, 8)}...</span>
+                        <span className="member-id-subtitle mono-num">ID: {m.id.substring(0, 8)}...</span>
                       </div>
                       <div className="member-role-group">
                         <span className={`role-pill role-${m.role.toLowerCase().replace('tenant_', '')}`}>
@@ -1689,9 +1947,9 @@ export function App() {
                         <button
                           type="button"
                           className="btn-member-remove"
-                          disabled={isCurrentAdmin}
-                          onClick={() => handleRemoveMember(m.id)}
-                          title={isCurrentAdmin ? 'Cannot remove workspace admin' : 'Remove member'}
+                          disabled={isCurrentUser}
+                          onClick={() => requestRemoveMember(m)}
+                          title={isCurrentUser ? 'Cannot remove yourself' : 'Remove member'}
                         >
                           Remove
                         </button>
@@ -1702,7 +1960,6 @@ export function App() {
               </div>
             )}
 
-            {/* Add Member Section */}
             <div className="add-member-footer-panel">
               <h4>Add New Team Member</h4>
               <form onSubmit={handleAddMember} className="add-member-grid">
@@ -1744,33 +2001,35 @@ export function App() {
                 Close
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Processing Pipeline Jobs Drawer */}
-      {activeDocForJobs && (
-        <div className="drawer-backdrop" onClick={() => setActiveDocForJobs(null)}>
-          <div className="drawer-surface" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {activeDocForJobs && (
+          <motion.div className="drawer-backdrop" {...BACKDROP_MOTION} onClick={() => setActiveDocForJobs(null)}>
+            <motion.div className="drawer-surface" {...DRAWER_MOTION} onClick={e => e.stopPropagation()}>
             <div className="drawer-top-bar">
               <div className="drawer-heading-group">
                 <h3>Pipeline Execution Jobs</h3>
                 <span className="drawer-target-doc">Document: <strong>{activeDocForJobs.name}</strong></span>
               </div>
-              <button className="drawer-dismiss-btn" onClick={() => setActiveDocForJobs(null)}>✕</button>
+              <button className="drawer-dismiss-btn" onClick={() => setActiveDocForJobs(null)} aria-label="Close drawer">
+                <X size={16} strokeWidth={1.75} />
+              </button>
             </div>
 
             <div className="drawer-scroll-body">
               {isLoadingJobs ? (
-                <div className="drawer-loading">
-                  <div className="loading-spinner" />
-                  <p>Polling SQS event processing jobs...</p>
+                <div className="skeleton-stack">
+                  <div className="skeleton-line skeleton-lg" />
+                  <div className="skeleton-line skeleton-md" />
                 </div>
               ) : jobs.length === 0 ? (
                 <div className="drawer-empty">
-                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                  </svg>
+                  <Zap size={28} strokeWidth={1.5} />
                   <h4>No asynchronous jobs</h4>
                   <p>No processing jobs registered for this document yet.</p>
                 </div>
@@ -1783,7 +2042,7 @@ export function App() {
                           <span className="pill-dot" />
                           {job.status}
                         </span>
-                        <span className="job-attempts-pill">Attempts: {job.attemptCount ?? 0}</span>
+                        <span className="job-attempts-pill mono-num">Attempts: {job.attemptCount ?? 0}</span>
                       </div>
                       <div className="job-meta-row">
                         <span className="job-id-code">ID: {job.id}</span>
@@ -1793,7 +2052,10 @@ export function App() {
                       </div>
                       {job.resultSummary && (
                         <div className="intelligence-summary-box" style={{ marginTop: 8 }}>
-                          <span className="intelligence-label">Extracted Summary</span>
+                          <span className="intelligence-label">
+                            <Sparkles size={11} strokeWidth={1.75} />
+                            <span>Extracted Summary</span>
+                          </span>
                           <p>{job.resultSummary}</p>
                         </div>
                       )}
@@ -1814,17 +2076,21 @@ export function App() {
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Expiring Share Link Modal */}
-      {activeDocForShare && (
-        <div className="modal-backdrop" onClick={() => setActiveDocForShare(null)}>
-          <div className="modal-card modal-wide" onClick={e => e.stopPropagation()}>
+      <AnimatePresence>
+        {activeDocForShare && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={() => setActiveDocForShare(null)}>
+            <motion.div className="modal-card modal-wide" {...MODAL_MOTION} onClick={e => e.stopPropagation()}>
             <div className="modal-top">
               <h3>Share Document: {activeDocForShare.name}</h3>
-              <button className="modal-dismiss" onClick={() => setActiveDocForShare(null)}>✕</button>
+              <button className="modal-dismiss" onClick={() => setActiveDocForShare(null)} aria-label="Close modal">
+                <X size={16} strokeWidth={1.75} />
+              </button>
             </div>
             <p className="modal-caption">
               Create time-limited external share links with optional download limits and instant revocation.
@@ -1847,7 +2113,19 @@ export function App() {
                     className="btn-primary"
                     onClick={() => copyShareUrl(createdShare.sharePath)}
                   >
-                    {copiedShareUrl ? 'Copied!' : 'Copy Link'}
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={copiedShareUrl ? 'check' : 'copy'}
+                        initial={{ opacity: 0, scale: 0.7 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.7 }}
+                        transition={TRANSITION_FAST}
+                        style={{ display: 'inline-flex', alignItems: 'center' }}
+                      >
+                        {copiedShareUrl ? <Check size={14} strokeWidth={1.75} /> : <Copy size={14} strokeWidth={1.75} />}
+                      </motion.span>
+                    </AnimatePresence>
+                    <span>{copiedShareUrl ? 'Copied' : 'Copy Link'}</span>
                   </button>
                 </div>
               </div>
@@ -1910,7 +2188,10 @@ export function App() {
             <div className="share-links-section">
               <h4>Existing Share Links</h4>
               {isLoadingShares ? (
-                <div className="loading-state-mini">Loading share links...</div>
+                <div className="skeleton-stack">
+                  <div className="skeleton-line skeleton-md" />
+                  <div className="skeleton-line skeleton-sm" />
+                </div>
               ) : shareLinks.length === 0 ? (
                 <div className="empty-state-mini">No share links created for this document yet.</div>
               ) : (
@@ -1925,7 +2206,7 @@ export function App() {
                           <span className="member-email-title">
                             {link.label || link.tokenHint}
                           </span>
-                          <span className="member-id-subtitle">
+                          <span className="member-id-subtitle mono-num">
                             {link.tokenHint} · Downloads: {link.downloadCount}
                             {link.maxDownloads ? `/${link.maxDownloads}` : ''} · Expires {new Date(link.expiresAt).toLocaleString()}
                           </span>
@@ -1956,26 +2237,32 @@ export function App() {
                 Close
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* In-App Document Viewer Modal */}
-      {previewDoc && (
-        <div className="modal-backdrop" onClick={closePreview}>
-          <div
-            className="modal-box modal-viewer-box"
-            onClick={e => e.stopPropagation()}
-          >
+      <AnimatePresence>
+        {previewDoc && (
+          <motion.div className="modal-backdrop" {...BACKDROP_MOTION} onClick={closePreview}>
+            <motion.div
+              className="modal-box modal-viewer-box"
+              {...MODAL_MOTION}
+              onClick={e => e.stopPropagation()}
+            >
             <div className="viewer-header">
               <div className="viewer-title-block">
                 <span className="viewer-file-icon">{getFileIcon(previewDoc.name)}</span>
                 <div className="viewer-headings">
                   <h3 className="viewer-title">{previewDoc.name}</h3>
-                  <span className="viewer-filename">
+                  <span className="viewer-filename mono-num">
                     {previewData ? previewData.contentType : 'Loading preview...'}
+                    {previewIntel ? ` · v${previewIntel.versionNumber}` : ''}
+                    {previewIntel?.sizeBytes != null ? ` · ${(previewIntel.sizeBytes / 1024).toFixed(1)} KB` : ''}
                     {previewIntel?.pageCount != null ? ` · ${previewIntel.pageCount} pages` : ''}
                     {previewIntel?.wordCount != null ? ` · ${previewIntel.wordCount} words` : ''}
+                    {previewIntel?.checksum ? ` · sha256:${previewIntel.checksum.slice(0, 12)}` : ''}
                   </span>
                 </div>
               </div>
@@ -2005,11 +2292,7 @@ export function App() {
                     onClick={() => handleDownload(previewDoc)}
                     title="Download document payload"
                   >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                      <polyline points="7 10 12 15 17 10"></polyline>
-                      <line x1="12" y1="15" x2="12" y2="3"></line>
-                    </svg>
+                    <Download size={13} strokeWidth={1.75} />
                     <span>Download</span>
                   </button>
                 )}
@@ -2019,23 +2302,26 @@ export function App() {
                   onClick={closePreview}
                   aria-label="Close document preview"
                 >
-                  ✕
+                  <X size={16} strokeWidth={1.75} />
                 </button>
               </div>
             </div>
 
             {previewIntel?.summary && (
               <div className="intelligence-summary-box" style={{ margin: '10px 20px 0' }}>
-                <span className="intelligence-label">Document Intelligence Summary</span>
+                <span className="intelligence-label">
+                  <Sparkles size={11} strokeWidth={1.75} />
+                  <span>Document Intelligence Summary</span>
+                </span>
                 <p>{previewIntel.summary}</p>
               </div>
             )}
 
             <div className="viewer-content">
               {isLoadingPreview ? (
-                <div className="state-panel loading">
-                  <div className="loading-spinner" />
-                  <p>Loading document content...</p>
+                <div className="skeleton-stack" style={{ padding: 24, width: '100%' }}>
+                  <div className="skeleton-line skeleton-lg" />
+                  <div className="skeleton-block" />
                 </div>
               ) : previewError ? (
                 <div className="state-panel empty">
@@ -2091,9 +2377,21 @@ export function App() {
                 </>
               ) : null}
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Custom Confirmation Modal */}
+      <ConfirmModal
+        dialog={confirmDialog}
+        isBusy={isConfirmBusy}
+        onClose={() => setConfirmDialog(null)}
+        onConfirm={executeConfirm}
+      />
+
+      {/* Toast Notifications */}
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

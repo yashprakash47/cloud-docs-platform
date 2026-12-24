@@ -427,13 +427,15 @@ export const api = {
     tenantId: string,
     documentId: string,
     file: File,
-    onProgress?: (stage: string) => void
+    onProgress?: (stage: string) => void,
+    onPercent?: (percent: number) => void
   ): Promise<DocumentVersion> {
     const exactContentType = getExactMimeType(file);
     if (!ALLOWED_MIME_TYPES.includes(exactContentType as AllowedMimeType)) {
       throw new Error('File type is not allowed. Allowed types: text/plain (.txt), application/pdf (.pdf), and image/png (.png)');
     }
 
+    onPercent?.(5);
     const intentRes = await apiFetch(`${API_BASE}/api/v1/tenants/${tenantId}/documents/${documentId}/uploads/intents`, {
       method: 'POST',
       headers: getHeaders({ 'Content-Type': 'application/json' }),
@@ -454,23 +456,21 @@ export const api = {
 
     let uploadedDirectly = false;
     if (intent.uploadUrl) {
-      onProgress?.(intent.uploadMode === 's3' ? 'Uploading directly to S3 (presigned URL)...' : 'Uploading via signed transfer URL...');
+      onProgress?.(intent.uploadMode === 's3' ? 'Uploading directly to S3...' : 'Uploading via signed transfer URL...');
       try {
-        const directRes = await fetch(intent.uploadUrl, {
+        await uploadViaXhr({
+          url: intent.uploadUrl,
           method: intent.uploadMethod || 'PUT',
           headers: intent.uploadHeaders || { 'Content-Type': exactContentType },
           body: filePayload,
+          onPercent: pct => onPercent?.(Math.min(92, Math.max(8, Math.round(8 + pct * 0.84)))),
         });
-        if (directRes.ok) {
-          uploadedDirectly = true;
-        } else if (intent.uploadMode !== 's3') {
-          throw new Error(`Signed upload failed (${directRes.status})`);
-        }
+        uploadedDirectly = true;
       } catch (err) {
         if (intent.uploadMode !== 's3') {
           throw err;
         }
-        // Fallback to server-proxied upload if S3 bucket CORS is not configured for direct browser PUT.
+        // Fallback to server-proxied upload if S3 bucket CORS is unavailable.
       }
     }
 
@@ -478,16 +478,20 @@ export const api = {
       onProgress?.('Uploading file payload via backend...');
       const formData = new FormData();
       formData.append('file', filePayload);
-      const uploadRes = await apiFetch(`${API_BASE}/api/v1/tenants/${tenantId}/documents/${documentId}/uploads/intents/${intent.id}/content`, {
+      await uploadViaXhr({
+        url: `${API_BASE}/api/v1/tenants/${tenantId}/documents/${documentId}/uploads/intents/${intent.id}/content`,
         method: 'POST',
         headers: getHeaders(),
         body: formData,
+        onPercent: pct => onPercent?.(Math.min(92, Math.max(8, Math.round(8 + pct * 0.84)))),
+        onUnauthorized: () => {
+          clearAuthSession();
+          window.dispatchEvent(new Event('clouddocs:unauthorized'));
+        },
       });
-      if (!uploadRes.ok) {
-        throw new Error(await parseErrorMessage(uploadRes, 'Failed to upload file content'));
-      }
     }
 
+    onPercent?.(95);
     onProgress?.('Finalizing upload & queuing processing...');
     const completeRes = await apiFetch(`${API_BASE}/api/v1/tenants/${tenantId}/documents/${documentId}/uploads/intents/${intent.id}/complete`, {
       method: 'POST',
@@ -496,6 +500,7 @@ export const api = {
     if (!completeRes.ok) {
       throw new Error(await parseErrorMessage(completeRes, 'Failed to finalize file upload'));
     }
+    onPercent?.(100);
     return completeRes.json();
   },
 
@@ -695,6 +700,51 @@ export const api = {
     if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to remove member'));
   },
 };
+
+function uploadViaXhr(options: {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: XMLHttpRequestBodyInit;
+  onPercent?: (percent: number) => void;
+  onUnauthorized?: () => void;
+}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(options.method, options.url, true);
+    Object.entries(options.headers || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) {
+        xhr.setRequestHeader(k, v);
+      }
+    });
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        options.onPercent?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options.onPercent?.(100);
+        resolve();
+        return;
+      }
+      if (xhr.status === 401) {
+        options.onUnauthorized?.();
+      }
+      let message = `Upload failed (${xhr.status})`;
+      try {
+        const parsed = JSON.parse(xhr.responseText);
+        if (parsed?.message) message = parsed.message;
+      } catch {
+        // Ignore non-JSON error responses (e.g., S3 XML errors).
+      }
+      reject(new Error(message));
+    };
+    xhr.onerror = () => reject(new Error('Network error during file upload'));
+    xhr.onabort = () => reject(new Error('Upload aborted'));
+    xhr.send(options.body);
+  });
+}
 
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = window.URL.createObjectURL(blob);

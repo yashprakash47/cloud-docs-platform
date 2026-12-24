@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FileText, Globe } from 'lucide-react';
 
 export function Footer() {
   const [lang, setLang] = useState('en');
@@ -6,20 +7,13 @@ export function Footer() {
   return (
     <footer className="cd-footer">
       <div className="cd-footer-inner">
-        {/* Top Centered Brand Logo */}
         <div className="cd-footer-top-logo">
           <div className="footer-brand-badge">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="16" y1="13" x2="8" y2="13"></line>
-              <line x1="16" y1="17" x2="8" y2="17"></line>
-            </svg>
+            <FileText size={20} strokeWidth={1.75} />
             <span className="footer-brand-text">CloudDocs</span>
           </div>
         </div>
 
-        {/* 4 Navigation Columns + Right Value Prop Column */}
         <div className="cd-footer-grid">
           <div className="cd-footer-col">
             <h4 className="cd-footer-heading">Platform</h4>
@@ -61,20 +55,19 @@ export function Footer() {
             </ul>
           </div>
 
-          {/* Right Column: Language selector, blurb, socials */}
           <div className="cd-footer-col cd-footer-col-right">
             <div className="cd-footer-lang-picker">
-              <span className="lang-globe-icon">🌐</span>
+              <Globe size={15} strokeWidth={1.75} className="lang-globe-icon" />
               <select
                 value={lang}
                 onChange={e => setLang(e.target.value)}
                 className="cd-footer-lang-select"
                 aria-label="Select Language"
               >
-                <option value="en">🇺🇸 English</option>
-                <option value="es">🇪🇸 Español</option>
-                <option value="de">🇩🇪 Deutsch</option>
-                <option value="fr">🇫🇷 Français</option>
+                <option value="en">English (US)</option>
+                <option value="es">Español</option>
+                <option value="de">Deutsch</option>
+                <option value="fr">Français</option>
               </select>
             </div>
 
@@ -107,7 +100,6 @@ export function Footer() {
           </div>
         </div>
 
-        {/* Bottom Sub-Footer Bar */}
         <div className="cd-footer-bottom">
           <p className="cd-footer-bottom-text">
             CloudDocs Platform — Built on AWS Architecture

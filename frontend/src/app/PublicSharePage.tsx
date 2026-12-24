@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AlertCircle, Clock, Download, FileText, Moon, Sparkles, Sun } from 'lucide-react';
 import { api, PublicShareMetadata } from '../services/api';
 import { Footer } from './Footer';
 
@@ -53,10 +54,7 @@ export function PublicSharePage({ token, theme, onToggleTheme }: PublicSharePage
         <div className="landing-nav-inner">
           <a href="/" className="landing-brand" style={{ textDecoration: 'none' }}>
             <div className="brand-logo-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-              </svg>
+              <FileText size={18} strokeWidth={1.75} />
             </div>
             <span className="brand-logo-name">CloudDocs</span>
             <span className="landing-tag">Shared Link</span>
@@ -72,7 +70,7 @@ export function PublicSharePage({ token, theme, onToggleTheme }: PublicSharePage
               onClick={onToggleTheme}
               aria-label={`Toggle ${theme === 'light' ? 'dark' : 'light'} mode`}
             >
-              {theme === 'light' ? '🌙' : '☀️'}
+              {theme === 'light' ? <Moon size={16} strokeWidth={1.75} /> : <Sun size={16} strokeWidth={1.75} />}
             </button>
           </div>
         </div>
@@ -81,12 +79,16 @@ export function PublicSharePage({ token, theme, onToggleTheme }: PublicSharePage
       <main className="share-public-main">
         <div className="share-public-card">
           {isLoading ? (
-            <div className="state-panel loading">
-              <div className="loading-spinner" />
-              <p>Verifying expiring share link...</p>
+            <div className="skeleton-stack" aria-label="Loading shared document">
+              <div className="skeleton-line skeleton-lg" />
+              <div className="skeleton-line skeleton-md" />
+              <div className="skeleton-block" />
             </div>
           ) : error || !metadata ? (
             <div className="state-panel empty">
+              <div className="empty-icon-circle">
+                <AlertCircle size={28} strokeWidth={1.5} />
+              </div>
               <h3>Share Link Unavailable</h3>
               <p className="error-text">{error || 'This link may have expired or been revoked.'}</p>
               <a href="/" className="btn-primary" style={{ textDecoration: 'none', marginTop: 12 }}>
@@ -100,13 +102,16 @@ export function PublicSharePage({ token, theme, onToggleTheme }: PublicSharePage
                   <h1 className="share-public-title">{metadata.documentName}</h1>
                   {metadata.description && <p className="share-public-desc">{metadata.description}</p>}
                   <div className="share-public-meta-pills">
-                    <span className="feature-pill">{metadata.originalFilename}</span>
-                    <span className="feature-pill">{(metadata.sizeBytes / 1024).toFixed(1)} KB</span>
-                    {metadata.pageCount != null && <span className="feature-pill">{metadata.pageCount} pages</span>}
-                    {metadata.wordCount != null && <span className="feature-pill">{metadata.wordCount} words</span>}
-                    <span className="feature-pill">Expires {new Date(metadata.expiresAt).toLocaleString()}</span>
+                    <span className="feature-pill mono-pill">{metadata.originalFilename}</span>
+                    <span className="feature-pill mono-pill">{(metadata.sizeBytes / 1024).toFixed(1)} KB</span>
+                    {metadata.pageCount != null && <span className="feature-pill mono-pill">{metadata.pageCount} pages</span>}
+                    {metadata.wordCount != null && <span className="feature-pill mono-pill">{metadata.wordCount} words</span>}
+                    <span className="feature-pill">
+                      <Clock size={12} strokeWidth={1.75} />
+                      <span>Expires {new Date(metadata.expiresAt).toLocaleString()}</span>
+                    </span>
                     {metadata.remainingDownloads != null && (
-                      <span className="feature-pill">{metadata.remainingDownloads} downloads left</span>
+                      <span className="feature-pill mono-pill">{metadata.remainingDownloads} downloads left</span>
                     )}
                   </div>
                 </div>
@@ -117,14 +122,18 @@ export function PublicSharePage({ token, theme, onToggleTheme }: PublicSharePage
                     className="btn-primary"
                     style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
                   >
-                    Download File
+                    <Download size={15} strokeWidth={1.75} />
+                    <span>Download File</span>
                   </a>
                 )}
               </div>
 
               {metadata.summary && (
                 <div className="intelligence-summary-box">
-                  <span className="intelligence-label">Extracted Document Summary</span>
+                  <span className="intelligence-label">
+                    <Sparkles size={12} strokeWidth={1.75} />
+                    <span>Extracted Document Summary</span>
+                  </span>
                   <p>{metadata.summary}</p>
                 </div>
               )}
